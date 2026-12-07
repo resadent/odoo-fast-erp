@@ -1,13 +1,13 @@
 /* Odoo FastERP — Estilo ERP Industrial de Alta Densidad */
 :root {
-  --navy-900: #0a1f36;
-  --navy-800: #0f2d4d;
-  --navy-700: #16406b;
-  --blue-600: #0284c7;
-  --blue-500: #0ea5e9;
-  --blue-100: #e0f2fe;
-  --blue-50: #f0f9ff;
-  --amber-200: #fef08a;
+  --navy-900: #18181b;
+  --navy-800: #27272a;
+  --navy-700: #3f3f46;
+  --blue-600: #0f766e;
+  --blue-500: #14b8a6;
+  --blue-100: #ccfbf1;
+  --blue-50: #f0fdfa;
+  --amber-200: #fef3c7;
   --amber-500: #f59e0b;
   --green-600: #15803d;
   --green-500: #16a34a;
@@ -19,7 +19,7 @@
   --slate-500: #64748b;
   --slate-300: #cbd5e1;
   --slate-200: #e2e8f0;
-  --slate-100: #f1f5f9;
+  --slate-100: #f4f4f5;
   --white: #ffffff;
   --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
@@ -108,12 +108,12 @@ kbd {
 }
 
 .brand-badge {
-  background: var(--blue-500);
-  color: var(--navy-900);
+  background: var(--blue-600);
+  color: #ffffff;
   font-weight: 800;
   font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
   letter-spacing: 0.5px;
 }
 
@@ -126,9 +126,9 @@ kbd {
 .meta-pill {
   font-size: 12px;
   font-weight: 600;
-  padding: 2px 8px;
+  padding: 2px 9px;
   background: rgba(255, 255, 255, 0.12);
-  border-radius: 3px;
+  border-radius: 6px;
 }
 
 .meta-pill.subtle {
@@ -219,8 +219,8 @@ kbd {
   color: var(--white);
   font-weight: 800;
   font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 3px;
+  padding: 2px 8px;
+  border-radius: 6px;
   letter-spacing: 0.4px;
 }
 
@@ -351,21 +351,23 @@ kbd {
 
 /* CAJA TOTAL GIGANTE */
 .doc-total-box {
-  background: var(--navy-900);
+  background: linear-gradient(135deg, #18181b 0%, #115e59 100%);
   color: var(--white);
-  border-radius: 5px;
+  border-radius: 8px;
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  border-left: 4px solid var(--blue-500);
+  border-left: 0;
+  border-top: 3px solid var(--blue-500);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
 
 .total-label-row {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: #93c5fd;
+  color: #5eead4;
   font-weight: 700;
 }
 

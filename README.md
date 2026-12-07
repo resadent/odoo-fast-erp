@@ -14,13 +14,13 @@
 ## Capturas de pantalla
 
 ### Pantalla principal de facturación (rejilla 100 % teclado)
-![Pantalla principal de Odoo FastERP](docs/screenshots/main-screen.png)
+![Pantalla principal de Odoo FastERP](docs/screenshots/screen-main.png)
 
 ### Consulta de Clientes (`res.partner`) con ficha de tarifas y saldo
-![Consulta de clientes en Odoo FastERP](docs/screenshots/customer-lookup.png)
+![Consulta de clientes en Odoo FastERP](docs/screenshots/screen-customers.png)
 
 ### Consulta de Artículos (`product.product`) con costes, stock y tarifas
-![Consulta de artículos en Odoo FastERP](docs/screenshots/product-lookup.png)
+![Consulta de artículos en Odoo FastERP](docs/screenshots/screen-products.png)
 
 ---
 
