@@ -1,0 +1,272 @@
+﻿param(
+    [int]$Port = 8068,
+    [switch]$NoBrowser
+)
+
+$ErrorActionPreference = "Stop"
+$PublicDir = Join-Path $PSScriptRoot "public"
+
+$MimeTypes = @{
+    ".html" = "text/html; charset=utf-8"
+    ".css"  = "text/css; charset=utf-8"
+    ".js"   = "application/javascript; charset=utf-8"
+    ".json" = "application/json; charset=utf-8"
+    ".svg"  = "image/svg+xml"
+    ".png"  = "image/png"
+    ".ico"  = "image/x-icon"
+}
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+try {
+    $Listener.Start()
+} catch {
+    Write-Host "ERROR: No se pudo iniciar el servidor en http://127.0.0.1:$Port/ : $_" -ForegroundColor Red
+    exit 1
+}
+
+$Url = "http://127.0.0.1:$Port/"
+Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host "  Odoo FastERP - Interfaz 100% Teclado (Odoo 19 ready)" -ForegroundColor Cyan
+Write-Host "  URL: $Url" -ForegroundColor Green
+Write-Host "  Proxy JSON-RPC: ${Url}api/odoo/jsonrpc" -ForegroundColor Gray
+Write-Host "  Proxy JSON-2:   ${Url}api/odoo/json2" -ForegroundColor Gray
+Write-Host "  Pulsa Ctrl+C para detener el servidor." -ForegroundColor Yellow
+Write-Host "==========================================================" -ForegroundColor Cyan
+
+if (-not $NoBrowser) {
+    Start-Process $Url
+}
+
+function Write-HttpResponse {
+    param(
+        $Stream,
+        [int]$StatusCode,
+        [string]$StatusText,
+        [string]$ContentType,
+        [byte[]]$BodyBytes
+    )
+    $Header = "HTTP/1.1 $StatusCode $StatusText`r`n" +
+              "Content-Type: $ContentType`r`n" +
+              "Content-Length: $($BodyBytes.Length)`r`n" +
+              "Cache-Control: no-cache`r`n" +
+              "Connection: close`r`n`r`n"
+    $HeaderBytes = [System.Text.Encoding]::ASCII.GetBytes($Header)
+    $Stream.Write($HeaderBytes, 0, $HeaderBytes.Length)
+    if ($BodyBytes.Length -gt 0) {
+        $Stream.Write($BodyBytes, 0, $BodyBytes.Length)
+    }
+    $Stream.Flush()
+}
+
+function Invoke-OdooForward {
+    param(
+        [string]$TargetUrl,
+        [string]$JsonBody,
+        [hashtable]$ExtraHeaders = @{}
+    )
+    $WebReq = [System.Net.HttpWebRequest]::Create($TargetUrl)
+    $WebReq.Method = "POST"
+    $WebReq.ContentType = "application/json; charset=utf-8"
+    $WebReq.Timeout = 25000
+    foreach ($k in $ExtraHeaders.Keys) {
+        $WebReq.Headers.Add($k, $ExtraHeaders[$k])
+    }
+    $PostBytes = [System.Text.Encoding]::UTF8.GetBytes($JsonBody)
+    $WebReq.ContentLength = $PostBytes.Length
+    $ReqStream = $WebReq.GetRequestStream()
+    $ReqStream.Write($PostBytes, 0, $PostBytes.Length)
+    $ReqStream.Close()
+
+    try {
+        $WebResp = $WebReq.GetResponse()
+        $RespReader = New-Object System.IO.StreamReader($WebResp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $RespText = $RespReader.ReadToEnd()
+        $RespReader.Close()
+        $StatusCode = [int]$WebResp.StatusCode
+        $WebResp.Close()
+        return @{ Status = $StatusCode; Body = $RespText }
+    } catch [System.Net.WebException] {
+        $ErrStatus = 502
+        $ErrText = ""
+        if ($_.Exception.Response) {
+            try {
+                $ErrStatus = [int]$_.Exception.Response.StatusCode
+                $ErrReader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                $ErrText = $ErrReader.ReadToEnd()
+                $ErrReader.Close()
+            } catch {}
+        }
+        if ([string]::IsNullOrWhiteSpace($ErrText)) {
+            $ErrText = (@{ error = @{ message = "Error conectando con Odoo ($TargetUrl): $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+        }
+        return @{ Status = $ErrStatus; Body = $ErrText }
+    }
+}
+
+function Read-HttpRequest {
+    param($Stream)
+    $Buffer = New-Object System.Collections.Generic.List[byte]
+    $Chunk = New-Object byte[] 4096
+    $HeaderEnd = -1
+
+    while ($HeaderEnd -lt 0) {
+        $Read = $Stream.Read($Chunk, 0, $Chunk.Length)
+        if ($Read -le 0) { return $null }
+        for ($i = 0; $i -lt $Read; $i++) { $Buffer.Add($Chunk[$i]) }
+        $Arr = $Buffer.ToArray()
+        for ($i = 0; $i -le $Arr.Length - 4; $i++) {
+            if ($Arr[$i] -eq 13 -and $Arr[$i+1] -eq 10 -and $Arr[$i+2] -eq 13 -and $Arr[$i+3] -eq 10) {
+                $HeaderEnd = $i
+                break
+            }
+        }
+        if ($Buffer.Count -gt 131072) { break }
+    }
+    if ($HeaderEnd -lt 0) { return $null }
+
+    $AllBytes = $Buffer.ToArray()
+    $HeaderText = [System.Text.Encoding]::ASCII.GetString($AllBytes, 0, $HeaderEnd)
+    $Lines = $HeaderText -split "`r`n"
+    $ReqParts = $Lines[0] -split " "
+    $Method = $ReqParts[0]
+    $RawUrl = if ($ReqParts.Length -gt 1) { $ReqParts[1] } else { "/" }
+    $Path = ($RawUrl -split "\?")[0]
+
+    $Headers = @{}
+    for ($i = 1; $i -lt $Lines.Length; $i++) {
+        $Idx = $Lines[$i].IndexOf(":")
+        if ($Idx -gt 0) {
+            $k = $Lines[$i].Substring(0, $Idx).Trim().ToLower()
+            $v = $Lines[$i].Substring($Idx + 1).Trim()
+            $Headers[$k] = $v
+        }
+    }
+
+    $ContentLength = if ($Headers.ContainsKey("content-length")) { [int]$Headers["content-length"] } else { 0 }
+    $BodyStart = $HeaderEnd + 4
+    $BodyList = New-Object System.Collections.Generic.List[byte]
+    for ($i = $BodyStart; $i -lt $AllBytes.Length; $i++) { $BodyList.Add($AllBytes[$i]) }
+
+    while ($BodyList.Count -lt $ContentLength) {
+        $Remaining = $ContentLength - $BodyList.Count
+        $ToRead = [Math]::Min($Chunk.Length, $Remaining)
+        $Read = $Stream.Read($Chunk, 0, $ToRead)
+        if ($Read -le 0) { break }
+        for ($i = 0; $i -lt $Read; $i++) { $BodyList.Add($Chunk[$i]) }
+    }
+
+    $BodyText = if ($BodyList.Count -gt 0) { [System.Text.Encoding]::UTF8.GetString($BodyList.ToArray()) } else { "" }
+    return @{ Method = $Method; Path = $Path; Headers = $Headers; Body = $BodyText }
+}
+
+try {
+    while ($true) {
+        if (-not $Listener.Pending()) {
+            Start-Sleep -Milliseconds 15
+            continue
+        }
+        $Client = $Listener.AcceptTcpClient()
+        try {
+            $Client.ReceiveTimeout = 10000
+            $Client.SendTimeout = 20000
+            $Stream = $Client.GetStream()
+            $Req = Read-HttpRequest $Stream
+            if ($null -eq $Req) { continue }
+
+            $Path = $Req.Path
+
+            if ($Path -eq "/api/health") {
+                $Bytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"runtime":"powershell-tcp","odoo19":true}')
+                Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" $Bytes
+                continue
+            }
+
+            if ($Path -eq "/api/odoo/jsonrpc" -and $Req.Method -eq "POST") {
+                try {
+                    $Payload = $Req.Body | ConvertFrom-Json
+                    $OdooUrl = ($Payload.odooUrl -as [string]).TrimEnd("/")
+                    if ([string]::IsNullOrWhiteSpace($OdooUrl)) {
+                        $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes('{"error":{"message":"Falta odooUrl"}}')
+                        Write-HttpResponse $Stream 400 "Bad Request" "application/json; charset=utf-8" $ErrBytes
+                        continue
+                    }
+
+                    $RpcBodyObj = @{
+                        jsonrpc = "2.0"
+                        method  = "call"
+                        params  = $Payload.params
+                        id      = if ($Payload.id) { $Payload.id } else { [int](Get-Random -Maximum 999999) }
+                    }
+                    $RpcJson = $RpcBodyObj | ConvertTo-Json -Depth 20 -Compress
+                    $Result = Invoke-OdooForward -TargetUrl "$OdooUrl/jsonrpc" -JsonBody $RpcJson
+                    $RespBytes = [System.Text.Encoding]::UTF8.GetBytes($Result.Body)
+                    Write-HttpResponse $Stream $Result.Status "OK" "application/json; charset=utf-8" $RespBytes
+                } catch {
+                    $SafeErr = (@{ error = @{ message = "Error proxy JSON-RPC: $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+                    $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes($SafeErr)
+                    Write-HttpResponse $Stream 502 "Bad Gateway" "application/json; charset=utf-8" $ErrBytes
+                }
+                continue
+            }
+
+            # Proxy nativo para API JSON-2 de Odoo 19 (/json/2/<model>/<method>)
+            if ($Path -eq "/api/odoo/json2" -and $Req.Method -eq "POST") {
+                try {
+                    $Payload = $Req.Body | ConvertFrom-Json
+                    $OdooUrl = ($Payload.odooUrl -as [string]).TrimEnd("/")
+                    $Model = ($Payload.model -as [string]).Trim()
+                    $Method = ($Payload.method -as [string]).Trim()
+                    $Db = ($Payload.db -as [string]).Trim()
+                    $ApiKey = ($Payload.apiKey -as [string]).Trim()
+
+                    if ([string]::IsNullOrWhiteSpace($OdooUrl) -or [string]::IsNullOrWhiteSpace($Model) -or [string]::IsNullOrWhiteSpace($Method)) {
+                        $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes('{"message":"Faltan parametros odooUrl, model o method"}')
+                        Write-HttpResponse $Stream 400 "Bad Request" "application/json; charset=utf-8" $ErrBytes
+                        continue
+                    }
+
+                    $Extra = @{ "Authorization" = "bearer $ApiKey" }
+                    if (-not [string]::IsNullOrWhiteSpace($Db)) {
+                        $Extra["X-Odoo-Database"] = $Db
+                    }
+                    $BodyJson = if ($null -ne $Payload.body) { ($Payload.body | ConvertTo-Json -Depth 20 -Compress) } else { "{}" }
+                    $Result = Invoke-OdooForward -TargetUrl "$OdooUrl/json/2/$Model/$Method" -JsonBody $BodyJson -ExtraHeaders $Extra
+                    $RespBytes = [System.Text.Encoding]::UTF8.GetBytes($Result.Body)
+                    Write-HttpResponse $Stream $Result.Status "OK" "application/json; charset=utf-8" $RespBytes
+                } catch {
+                    $SafeErr = (@{ message = "Error proxy Odoo 19 JSON-2: $($_.Exception.Message)" } | ConvertTo-Json -Compress)
+                    $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes($SafeErr)
+                    Write-HttpResponse $Stream 502 "Bad Gateway" "application/json; charset=utf-8" $ErrBytes
+                }
+                continue
+            }
+
+            # Archivos estáticos
+            if ($Path -eq "/") { $RelPath = "index.html" }
+            else { $RelPath = [Uri]::UnescapeDataString($Path.TrimStart("/")).Replace("/", "\") }
+
+            $FilePath = Join-Path $PublicDir $RelPath
+            $FullPublic = [System.IO.Path]::GetFullPath($PublicDir)
+            $FullTarget = [System.IO.Path]::GetFullPath($FilePath)
+
+            if (-not $FullTarget.StartsWith($FullPublic) -or -not (Test-Path $FullTarget -PathType Leaf)) {
+                $NotFound = [System.Text.Encoding]::UTF8.GetBytes("404 Not Found")
+                Write-HttpResponse $Stream 404 "Not Found" "text/plain; charset=utf-8" $NotFound
+                continue
+            }
+
+            $Ext = [System.IO.Path]::GetExtension($FullTarget).ToLower()
+            $Mime = if ($MimeTypes.ContainsKey($Ext)) { $MimeTypes[$Ext] } else { "application/octet-stream" }
+            $FileBytes = [System.IO.File]::ReadAllBytes($FullTarget)
+            Write-HttpResponse $Stream 200 "OK" $Mime $FileBytes
+        } catch {
+            # Ignorar desconexiones abruptas del navegador
+        } finally {
+            $Client.Close()
+        }
+    }
+} finally {
+    $Listener.Stop()
+}

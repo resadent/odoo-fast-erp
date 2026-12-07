@@ -1,0 +1,19 @@
+[package]
+name = "odoo-fast-erp"
+version = "0.2.0"
+description = "Odoo FastERP - Interfaz de escritorio 100% teclado para Odoo 19 (sin proxy)"
+authors = ["Odoo FastERP"]
+edition = "2021"
+
+[lib]
+name = "odoo_fast_erp_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json", "gzip", "deflate"] }

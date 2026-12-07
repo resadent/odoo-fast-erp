@@ -1,0 +1,12 @@
+# Compilados locales (se regeneran con build-server.bat / cargo tauri build)
+*.exe
+*.pdb
+*.log
+src-tauri/target/
+src-tauri/gen/
+
+# Temporales / SO
+Thumbs.db
+desktop.ini
+.DS_Store
+*.tmp

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Odoo FastERP — Facturación Comercial 100% Teclado</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- BARRA SUPERIOR DE SISTEMA -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-badge">ODOO</span>
+          <span class="brand-name">FastERP</span>
+        </div>
+        <div class="meta-pill" id="top-company">EMPRESA DEMO S.L.</div>
+        <div class="meta-pill subtle" id="top-fiscal">EJERCICIO 2026</div>
+        <div class="meta-pill subtle" id="top-station">MOSTRADOR 01 · DEMO</div>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="conn-badge demo" id="btn-config-odoo" title="Configurar conexión Odoo (F12)">
+          <span class="conn-dot"></span>
+          <span id="conn-label">MODO DEMO</span>
+          <kbd>F12</kbd>
+        </button>
+        <button type="button" class="top-btn" id="btn-change-doc" title="Cambiar tipo de documento (Ctrl+N)">
+          Documento <kbd>Ctrl+N</kbd>
+        </button>
+        <button type="button" class="top-btn" id="btn-help" title="Atajos de teclado (F1)">
+          Ayuda <kbd>F1</kbd>
+        </button>
+      </div>
+    </header>
+
+    <!-- CABECERA DEL DOCUMENTO + TOTAL GIGANTE -->
+    <section class="doc-header" id="doc-header">
+      <div class="doc-header-fields">
+        <div class="doc-type-strip">
+          <span class="doc-type-badge" id="doc-type-badge">FRA. S.</span>
+          <h1 class="doc-type-title" id="doc-type-title">Factura Simplificada (TPV)</h1>
+          <span class="odoo-model-tag" id="doc-odoo-model">Odoo: account.move</span>
+          <span class="parked-indicator hidden" id="parked-indicator" title="Documentos aparcados (F11)">
+            Aparcados: <strong id="parked-count">0</strong> <kbd>F11</kbd>
+          </span>
+        </div>
+
+        <div class="header-grid">
+          <div class="field-group col-client-code">
+            <label for="inp-customer-code">CLIENTE <kbd>F4</kbd></label>
+            <div class="input-with-btn">
+              <input type="text" id="inp-customer-code" autocomplete="off" placeholder="Cód./nombre o F4" />
+              <button type="button" class="mini-lookup-btn" id="btn-lookup-customer" tabindex="-1" title="Consultar clientes (F4)">🔍</button>
+            </div>
+          </div>
+
+          <div class="field-group col-client-name">
+            <label>NOMBRE / RAZÓN SOCIAL</label>
+            <div class="readonly-field strong" id="lbl-customer-name">—</div>
+          </div>
+
+          <div class="field-group col-serie">
+            <label for="inp-doc-serie">SERIE</label>
+            <input type="text" id="inp-doc-serie" autocomplete="off" />
+          </div>
+
+          <div class="field-group col-num">
+            <label for="inp-doc-number">NÚMERO</label>
+            <input type="text" id="inp-doc-number" autocomplete="off" readonly tabindex="-1" />
+          </div>
+
+          <div class="field-group col-date">
+            <label for="inp-doc-date">FECHA</label>
+            <input type="date" id="inp-doc-date" />
+          </div>
+
+          <div class="field-group col-delivery-date" id="wrap-delivery-date">
+            <label for="inp-delivery-date">F. ENTREGA</label>
+            <input type="date" id="inp-delivery-date" />
+          </div>
+        </div>
+
+        <div class="customer-subbar" id="customer-subbar">
+          <span><strong>CIF:</strong> <span id="lbl-customer-vat">—</span></span>
+          <span><strong>Dirección:</strong> <span id="lbl-customer-addr">—</span></span>
+          <span><strong>Tarifa:</strong> <span id="lbl-customer-tariff">—</span></span>
+          <span><strong>Dto. Cli.:</strong> <span id="lbl-customer-dto">0,00%</span></span>
+          <span><strong>Forma Pago:</strong> <span id="lbl-customer-payterm">—</span></span>
+          <span><strong>Saldo:</strong> <span id="lbl-customer-balance">0,00 €</span></span>
+        </div>
+      </div>
+
+      <!-- TOTAL DEL DOCUMENTO -->
+      <div class="doc-total-box">
+        <div class="total-label-row">
+          <span>TOTAL (€)</span>
+          <span class="total-meta">
+            Líneas: <strong id="lbl-line-count">0</strong> · Uds: <strong id="lbl-unit-count">0</strong>
+          </span>
+        </div>
+        <div class="total-amount" id="lbl-grand-total">0,00</div>
+        <div class="total-sub-row">
+          <span>Base: <strong id="lbl-net-base-mini">0,00 €</strong></span>
+          <span>IVA: <strong id="lbl-vat-mini">0,00 €</strong></span>
+          <span id="lbl-profit-pill" class="profit-pill hidden">
+            Beneficio: <strong id="lbl-profit-mini">0,00 €</strong> (<span id="lbl-margin-mini">0%</span>)
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- BANNER ARTÍCULO ACTIVO -->
+    <section class="active-product-banner" id="active-product-banner">
+      <div class="active-product-name" id="lbl-active-product">
+        Pulse <kbd>F4</kbd> en CÓDIGO para buscar artículos o escriba el código y pulse <kbd>Intro</kbd>
+      </div>
+      <div class="active-product-meta" id="lbl-active-product-meta"></div>
+    </section>
+
+    <!-- REJILLA DE LÍNEAS DEL DOCUMENTO (100% TECLADO) -->
+    <main class="lines-container" id="lines-container">
+      <table class="lines-table" id="lines-table">
+        <thead>
+          <tr>
+            <th class="col-idx">#</th>
+            <th class="col-code">CÓDIGO <kbd>F4</kbd></th>
+            <th class="col-desc">DESCRIPCIÓN</th>
+            <th class="col-qty num">CANTIDAD</th>
+            <th class="col-cost num cost-col hidden">COSTE €</th>
+            <th class="col-price num">PRECIO €</th>
+            <th class="col-dto num">DTO.%</th>
+            <th class="col-tax num">IVA%</th>
+            <th class="col-margin num cost-col hidden">MARGEN</th>
+            <th class="col-total num">IMPORTE €</th>
+            <th class="col-actions"></th>
+          </tr>
+        </thead>
+        <tbody id="lines-tbody"></tbody>
+      </table>
+    </main>
+
+    <!-- BARRA DE COSTE EN TIEMPO REAL (Ctrl + F5) -->
+    <section class="cost-override-bar hidden" id="cost-override-bar">
+      <div class="cost-bar-left">
+        <span class="cost-badge">MODO COSTE ACTIVO <kbd>Ctrl+F5</kbd></span>
+        <label for="inp-realtime-cost">Coste unitario línea actual (€):</label>
+        <input type="text" id="inp-realtime-cost" class="cost-input" autocomplete="off" placeholder="0,00" />
+        <span class="cost-hint">Al pulsar <kbd>Intro</kbd> se actualiza el coste y pasa al Precio</span>
+      </div>
+      <div class="cost-bar-right">
+        <span>Coste orig.: <strong id="lbl-cost-orig">0,00 €</strong></span>
+        <span>Benef. línea: <strong id="lbl-line-profit" class="profit-val">0,00 €</strong></span>
+        <span>Coste doc.: <strong id="lbl-doc-cost">0,00 €</strong></span>
+        <span>Benef. neto doc.: <strong id="lbl-doc-profit" class="profit-val">0,00 €</strong> (<span id="lbl-doc-margin">0,0%</span>)</span>
+      </div>
+    </section>
+
+    <!-- DESGLOSE FISCAL Y TOTALES -->
+    <section class="totals-strip" id="totals-strip">
+      <div class="totals-cell">
+        <span class="t-label">IMP. BRUTO</span>
+        <span class="t-val" id="sum-gross">0,00 €</span>
+      </div>
+      <div class="totals-cell">
+        <span class="t-label">DTO. COMERCIAL</span>
+        <span class="t-val" id="sum-global-dto">0,00 €</span>
+      </div>
+      <div class="totals-cell">
+        <span class="t-label">DTO. P. PAGO</span>
+        <span class="t-val" id="sum-early-dto">0,00 €</span>
+      </div>
+      <div class="totals-cell">
+        <span class="t-label">BASE IMPONIBLE</span>
+        <span class="t-val strong" id="sum-base">0,00 €</span>
+      </div>
+      <div class="totals-cell">
+        <span class="t-label">IVA (21%)</span>
+        <span class="t-val" id="sum-vat">0,00 €</span>
+      </div>
+      <div class="totals-cell total-highlight">
+        <span class="t-label">TOTAL DOCUMENTO</span>
+        <span class="t-val strong" id="sum-total">0,00 €</span>
+      </div>
+    </section>
+
+    <!-- BARRA INFERIOR DE TECLAS DE FUNCIÓN -->
+    <footer class="hotkey-bar" id="hotkey-bar">
+      <button type="button" class="hk-btn" data-action="search-docs">
+        <kbd>F2</kbd><span>Buscar Docs</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="lookup-customer">
+        <kbd>F3</kbd><span>Cliente</span>
+      </button>
+      <button type="button" class="hk-btn accent" data-action="context-f4">
+        <kbd>F4</kbd><span>Consulta</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="toggle-cost" id="hk-btn-cost">
+        <kbd>Ctrl+F5</kbd><span>Coste / Margen</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="client-product-history">
+        <kbd>Ctrl+H</kbd><span>Hist. Cli/Art</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="global-discount">
+        <kbd>F7</kbd><span>Dto. Global</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="doc-notes">
+        <kbd>F8</kbd><span>Observaciones</span>
+      </button>
+      <button type="button" class="hk-btn" data-action="park-doc">
+        <kbd>F11</kbd><span>Aparcar</span>
+      </button>
+      <button type="button" class="hk-btn danger" data-action="delete-line">
+        <kbd>Ctrl+Supr</kbd><span>Borrar Línea</span>
+      </button>
+      <button type="button" class="hk-btn primary" data-action="finalize-doc" id="hk-btn-finalize">
+        <kbd>F10</kbd><span id="hk-finalize-label">Cobrar / Cerrar</span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- CONTENEDOR DE MODALES APILABLES -->
+  <div id="modal-root"></div>
+
+  <!-- TOASTS DE ESTADO -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- INDICADOR VISUAL DE TECLAS PULSADAS -->
+  <div id="keystroke-hud" class="keystroke-hud hidden" aria-hidden="true"></div>
+
+  <!-- ÁREA DE IMPRESIÓN DEDICADA (A4 o Ticket 80mm) -->
+  <div id="print-area" class="print-area"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

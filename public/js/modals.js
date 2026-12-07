@@ -1,0 +1,2090 @@
+// Todos los modales apilables 100% navegables por teclado (F4, F5, F6, Ctrl+H, F10, F11, F12, F1, Esc)
+import { DOC_TYPES } from './demo-data.js';
+import { formatMoney, parseLocaleNumber } from './state.js';
+
+function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function normalizeSearchText(str) {
+  return String(str ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function createVirtualTable({ tableWrap, tbody, colCount, rowHeight = 27, overscan = 8, buildRowHtml }) {
+  let items = [];
+  let selectedIdx = 0;
+  let lastStart = -1;
+  let lastEnd = -1;
+  let scrollRaf = 0;
+  let emptyHtml = '';
+
+  const getBodyViewport = () => {
+    const headerH = tbody.parentElement?.tHead?.offsetHeight || 28;
+    return Math.max(rowHeight * 4, (tableWrap.clientHeight || 260) - headerH);
+  };
+
+  const renderWindow = (force = false) => {
+    if (items.length === 0) {
+      if (force || lastStart !== -1 || lastEnd !== -1) {
+        tbody.innerHTML = emptyHtml;
+        lastStart = -1;
+        lastEnd = -1;
+      }
+      return;
+    }
+
+    const scrollTop = tableWrap.scrollTop;
+    const viewport = getBodyViewport();
+    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+    const end = Math.min(items.length, Math.ceil((scrollTop + viewport) / rowHeight) + overscan);
+
+    if (!force && start === lastStart && end === lastEnd) return;
+
+    let html = '';
+    if (start > 0) {
+      html += `<tr class="v-spacer"><td colspan="${colCount}" style="height:${start * rowHeight}px"></td></tr>`;
+    }
+    for (let i = start; i < end; i++) {
+      html += buildRowHtml(items[i], i, selectedIdx);
+    }
+    if (end < items.length) {
+      html += `<tr class="v-spacer"><td colspan="${colCount}" style="height:${(items.length - end) * rowHeight}px"></td></tr>`;
+    }
+
+    tbody.innerHTML = html;
+    lastStart = start;
+    lastEnd = end;
+  };
+
+  const scrollToIndex = (idx) => {
+    const rowTop = idx * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    const viewport = getBodyViewport();
+    if (rowTop < tableWrap.scrollTop) {
+      tableWrap.scrollTop = rowTop;
+      return true;
+    }
+    if (rowBottom > tableWrap.scrollTop + viewport) {
+      tableWrap.scrollTop = Math.max(0, rowBottom - viewport);
+      return true;
+    }
+    return false;
+  };
+
+  const onScroll = () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      renderWindow(false);
+    });
+  };
+
+  tableWrap.addEventListener('scroll', onScroll, { passive: true });
+
+  return {
+    setData(nextItems, nextSelectedIdx, emptyMessage) {
+      items = nextItems;
+      selectedIdx = nextSelectedIdx;
+      emptyHtml = `<tr><td colspan="${colCount}" style="text-align:center;padding:18px;color:#64748b">${emptyMessage}</td></tr>`;
+      lastStart = -1;
+      lastEnd = -1;
+      if (items.length === 0 || selectedIdx === 0) {
+        tableWrap.scrollTop = 0;
+      } else {
+        scrollToIndex(selectedIdx);
+      }
+      renderWindow(true);
+    },
+    setSelected(prevIdx, nextIdx) {
+      selectedIdx = nextIdx;
+      const scrolled = scrollToIndex(nextIdx);
+      if (scrolled || nextIdx < lastStart || nextIdx >= lastEnd) {
+        renderWindow(true);
+        return;
+      }
+      const prevRow = tbody.querySelector(`tr[data-idx="${prevIdx}"]`);
+      if (prevRow) prevRow.classList.remove('selected');
+      const nextRow = tbody.querySelector(`tr[data-idx="${nextIdx}"]`);
+      if (nextRow) nextRow.classList.add('selected');
+    },
+    destroy() {
+      if (scrollRaf) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = 0;
+      }
+      tableWrap.removeEventListener('scroll', onScroll);
+    },
+  };
+}
+
+export class ModalManager {
+  constructor(keyboard, odoo) {
+    this.keyboard = keyboard;
+    this.odoo = odoo;
+    this.root = document.getElementById('modal-root');
+  }
+
+  createModal({ id, title, size = 'md', bodyHtml, footerHtml, onKeyDown, onAfterClose }) {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.dataset.modalId = id;
+    backdrop.innerHTML = `
+      <div class="modal-window ${size}" role="dialog" aria-modal="true">
+        <div class="modal-titlebar">
+          <span>${escHtml(title)}</span>
+          <button type="button" class="modal-close-btn" title="Cerrar (Esc)">✕</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
+      </div>
+    `;
+
+    const close = () => {
+      this.keyboard.popModal(id);
+      backdrop.remove();
+      if (onAfterClose) onAfterClose();
+    };
+
+    backdrop.querySelector('.modal-close-btn').addEventListener('click', close);
+    backdrop.addEventListener('mousedown', (e) => {
+      if (e.target === backdrop) close();
+    });
+
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+
+    this.root.appendChild(backdrop);
+    this.keyboard.pushModal({
+      id,
+      element: backdrop,
+      onKeyDown,
+      onClose: close,
+    });
+
+    return { backdrop, close };
+  }
+
+  // 1. SELECTOR DE TIPO DE DOCUMENTO ("Elija un documento")
+  openDocTypeSelector(currentTypeId) {
+    return new Promise((resolve) => {
+      let selectedIdx = Math.max(
+        0,
+        DOC_TYPES.findIndex((d) => d.id === currentTypeId)
+      );
+
+      const renderList = (el) => {
+        el.innerHTML = DOC_TYPES.map(
+          (d, i) => `
+          <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+            <span>${i + 1}. ${escHtml(d.label)} — ${escHtml(d.title)}</span>
+            <span class="doc-sel-sub">${escHtml(d.odooModel)}</span>
+          </li>`
+        ).join('');
+      };
+
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'doc-type-selector',
+        title: 'Elija un documento — Facturación Comercial',
+        size: 'md',
+        bodyHtml: `<ul class="doc-selector-list" id="doc-sel-ul"></ul>`,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Elegir</span>
+            <span><kbd>1</kbd>-<kbd>6</kbd> Acceso directo</span>
+            <span><kbd>Intro</kbd> Abrir</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-sel-doc-ok">Abrir (Intro)</button>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            selectedIdx = (selectedIdx + 1) % DOC_TYPES.length;
+            renderList(ul);
+            return true;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            selectedIdx = (selectedIdx - 1 + DOC_TYPES.length) % DOC_TYPES.length;
+            renderList(ul);
+            return true;
+          }
+          if (/^[1-6]$/.test(e.key)) {
+            e.preventDefault();
+            e.stopPropagation();
+            const chosen = DOC_TYPES[Number(e.key) - 1];
+            setTimeout(() => done(chosen), 0);
+            return true;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            const chosen = DOC_TYPES[selectedIdx];
+            setTimeout(() => done(chosen), 0);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const ul = modal.backdrop.querySelector('#doc-sel-ul');
+      renderList(ul);
+      ul.addEventListener('click', (e) => {
+        const li = e.target.closest('.doc-selector-item');
+        if (!li) return;
+        done(DOC_TYPES[Number(li.dataset.idx)]);
+      });
+      modal.backdrop.querySelector('#btn-sel-doc-ok').addEventListener('click', () => {
+        done(DOC_TYPES[selectedIdx]);
+      });
+    });
+  }
+
+  // 2. CONSULTA DE CLIENTES (F4 en campo Cliente)
+  async openCustomerLookup(initialQuery = '') {
+    let customers = await this.odoo.getCustomers();
+    return new Promise((resolve) => {
+      const buildSearchIndex = (list) => {
+        const index = new Map();
+        for (const c of list) {
+          index.set(
+            c,
+            normalizeSearchText(
+              `${c.code || ''} ${c.name || ''} ${c.commercialName || ''} ${c.vat || ''} ${c.city || ''} ${c.phone || ''}`
+            )
+          );
+        }
+        return index;
+      };
+
+      let searchIndex = buildSearchIndex(customers);
+      let query = initialQuery;
+      let sortField = 'name';
+      let sortDir = 1; // 1 = asc, -1 = desc
+      let filtered = [];
+      let selectedIdx = 0;
+      let detailRaf = 0;
+      let resolved = false;
+      let vtable = null;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (detailRaf) cancelAnimationFrame(detailRaf);
+        if (vtable) vtable.destroy();
+        modal.close();
+        resolve(val);
+      };
+
+      const scheduleDetail = () => {
+        if (detailRaf) return;
+        detailRaf = requestAnimationFrame(() => {
+          detailRaf = 0;
+          renderDetail();
+        });
+      };
+
+      const buildCustomerRowHtml = (c, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td><strong>${escHtml(c.code)}</strong></td>
+          <td title="${escHtml(c.name)}">${escHtml(c.name)}</td>
+          <td title="${escHtml(c.commercialName)}">${escHtml(c.commercialName)}</td>
+          <td>${escHtml(c.vat)}</td>
+          <td>${escHtml(c.city)}</td>
+          <td class="num">${formatMoney(c.balance)} €</td>
+        </tr>`;
+
+      const moveSelection = (nextIdx) => {
+        if (filtered.length === 0) return;
+        const clamped = Math.max(0, Math.min(filtered.length - 1, nextIdx));
+        if (clamped === selectedIdx) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = clamped;
+        vtable.setSelected(prevIdx, selectedIdx);
+        scheduleDetail();
+      };
+
+      const sortFiltered = () => {
+        filtered.sort((a, b) => {
+          const va = a[sortField];
+          const vb = b[sortField];
+          if (typeof va === 'number' || typeof vb === 'number') {
+            return ((Number(va) || 0) - (Number(vb) || 0)) * sortDir;
+          }
+          return String(va || '').localeCompare(String(vb || ''), 'es', { numeric: true, sensitivity: 'base' }) * sortDir;
+        });
+      };
+
+      const setSort = (field) => {
+        if (sortField === field) sortDir = -sortDir;
+        else {
+          sortField = field;
+          sortDir = 1;
+        }
+        selectedIdx = 0;
+        sortFiltered();
+        updateSortHeaders();
+        renderRows();
+        renderDetail();
+      };
+
+      const updateSortHeaders = () => {
+        modal.backdrop.querySelectorAll('th.sortable').forEach((th) => {
+          const active = th.dataset.sort === sortField;
+          th.classList.toggle('sort-active', active);
+          const ind = th.querySelector('.sort-ind');
+          if (ind) ind.textContent = active ? (sortDir === 1 ? '▲' : '▼') : '';
+        });
+      };
+
+      const applyFilter = () => {
+        const tokens = normalizeSearchText(query).trim().split(/\s+/).filter(Boolean);
+        filtered =
+          tokens.length > 0
+            ? customers.filter((c) => {
+                const haystack = searchIndex.get(c) || '';
+                return tokens.every((t) => haystack.includes(t));
+              })
+            : [...customers];
+        sortFiltered();
+        if (selectedIdx >= filtered.length) selectedIdx = Math.max(0, filtered.length - 1);
+        if (countLabelEl) {
+          countLabelEl.innerHTML =
+            tokens.length > 0
+              ? `<strong>${filtered.length}</strong> de ${customers.length} clientes`
+              : `<strong>${customers.length}</strong> clientes`;
+        }
+        updateSortHeaders();
+        renderRows();
+        renderDetail();
+      };
+
+      const renderRows = () => {
+        vtable.setData(filtered, selectedIdx, `Sin resultados para "${escHtml(query)}"`);
+      };
+
+      const renderDetail = () => {
+        const c = filtered[selectedIdx];
+        if (!c) {
+          detailEl.innerHTML = '';
+          return;
+        }
+        detailEl.innerHTML = `
+          <div class="detail-card">
+            <h4>Datos Generales y Dirección</h4>
+            <div class="kv-grid">
+              <span class="k">Razón Social:</span><span class="v">${escHtml(c.name)}</span>
+              <span class="k">CIF / NIF:</span><span class="v">${escHtml(c.vat || '—')}</span>
+              <span class="k">Dirección:</span><span class="v">${escHtml(c.address || '—')}</span>
+              <span class="k">Población:</span><span class="v">${escHtml(`${c.zip} ${c.city} (${c.province})`.trim())}</span>
+              <span class="k">Teléfono:</span><span class="v">${escHtml(c.phone || '—')}</span>
+            </div>
+          </div>
+          <div class="detail-card">
+            <h4>Tarifas, Descuentos y Saldo</h4>
+            <div class="kv-grid">
+              <span class="k">Tarifa asignada:</span><span class="v">${escHtml(c.pricelistName)}</span>
+              <span class="k">Dto. Comercial / P. Pago:</span><span class="v">${formatMoney(c.discount)}% / ${formatMoney(c.earlyPayDiscount)}%</span>
+              <span class="k">Forma de Pago:</span><span class="v">${escHtml(c.paymentTerm)}</span>
+              <span class="k">Saldo pendiente:</span><span class="v">${formatMoney(c.balance)} €</span>
+              <span class="k">Albaranes sin facturar:</span><span class="v">${c.pendingDeliveryCount} (${formatMoney(c.pendingDeliveryTotal)} €)</span>
+              <span class="k">Observaciones:</span><span class="v" style="font-weight:500">${escHtml(c.notes || '—')}</span>
+            </div>
+          </div>
+        `;
+      };
+
+      const modal = this.createModal({
+        id: 'customer-lookup',
+        title: 'Consulta de Clientes (res.partner)',
+        size: 'lg',
+        bodyHtml: `
+          <div class="lookup-toolbar">
+            <input type="text" id="cust-search-inp" class="lookup-search" value="${escHtml(initialQuery)}" placeholder="Buscar por cualquier parte del nombre, código, CIF o población... (↑/↓ moverse, Intro elegir)" />
+            <span id="cust-count-label" style="font-size:11.5px;color:#64748b;white-space:nowrap"><strong>${customers.length}</strong> clientes</span>
+            <button type="button" class="btn" id="btn-cust-refresh" title="Recargar clientes desde Odoo" style="padding:4px 8px;font-size:12px">↻</button>
+          </div>
+          <div class="lookup-table-wrap">
+            <table class="lookup-table virtual">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="code" style="width:95px" title="Ordenar por Código (Alt+1)">CÓDIGO<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="name" title="Ordenar por Nombre (Alt+2)">NOMBRE / RAZÓN SOCIAL<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="commercialName" title="Ordenar por Nombre Comercial (Alt+3)">NOMBRE COMERCIAL<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="vat" style="width:110px" title="Ordenar por CIF/NIF (Alt+4)">CIF/NIF<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="city" style="width:130px" title="Ordenar por Población (Alt+5)">POBLACIÓN<span class="sort-ind"></span></th>
+                  <th class="sortable num" data-sort="balance" style="width:98px" title="Ordenar por Saldo (Alt+6)">SALDO<span class="sort-ind"></span></th>
+                </tr>
+              </thead>
+              <tbody id="cust-tbody"></tbody>
+            </table>
+          </div>
+          <div class="detail-pane" id="cust-detail"></div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Seleccionar</span>
+            <span><kbd>Intro</kbd> Elegir cliente</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-cust-cancel">Cancelar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-cust-ok">Aceptar (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            moveSelection(selectedIdx + 1);
+            return true;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            moveSelection(selectedIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown') {
+            e.preventDefault();
+            moveSelection(selectedIdx + 12);
+            return true;
+          }
+          if (e.key === 'PageUp') {
+            e.preventDefault();
+            moveSelection(selectedIdx - 12);
+            return true;
+          }
+          if (e.altKey && /^[1-6]$/.test(e.key)) {
+            e.preventDefault();
+            const map = ['code', 'name', 'commercialName', 'vat', 'city', 'balance'];
+            setSort(map[Number(e.key) - 1]);
+            return true;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (filtered[selectedIdx]) done(filtered[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (vtable) vtable.destroy();
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const searchInp = modal.backdrop.querySelector('#cust-search-inp');
+      const countLabelEl = modal.backdrop.querySelector('#cust-count-label');
+      const refreshBtn = modal.backdrop.querySelector('#btn-cust-refresh');
+      const tbody = modal.backdrop.querySelector('#cust-tbody');
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      const detailEl = modal.backdrop.querySelector('#cust-detail');
+
+      vtable = createVirtualTable({
+        tableWrap,
+        tbody,
+        colCount: 6,
+        rowHeight: 27,
+        overscan: 8,
+        buildRowHtml: buildCustomerRowHtml,
+      });
+
+      refreshBtn.addEventListener('click', async () => {
+        refreshBtn.disabled = true;
+        try {
+          customers = await this.odoo.getCustomers(true);
+          searchIndex = buildSearchIndex(customers);
+          selectedIdx = 0;
+          applyFilter();
+        } finally {
+          refreshBtn.disabled = false;
+          searchInp.focus();
+        }
+      });
+
+      modal.backdrop.querySelectorAll('th.sortable').forEach((th) => {
+        th.addEventListener('click', () => {
+          setSort(th.dataset.sort);
+          searchInp.focus();
+        });
+      });
+
+      searchInp.addEventListener('input', () => {
+        query = searchInp.value;
+        selectedIdx = 0;
+        applyFilter();
+      });
+
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
+      });
+
+      tbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        done(filtered[Number(tr.dataset.idx)]);
+      });
+
+      modal.backdrop.querySelector('#btn-cust-cancel').addEventListener('click', () => done(null));
+      modal.backdrop.querySelector('#btn-cust-ok').addEventListener('click', () => {
+        if (filtered[selectedIdx]) done(filtered[selectedIdx]);
+      });
+
+      applyFilter();
+      searchInp.focus();
+      searchInp.select();
+    });
+  }
+
+  // 3. ESTADO DEL CLIENTE (apertura instantánea 0ms + actualización en segundo plano)
+  openCustomerStatus(customer) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (ok) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(ok);
+      };
+
+      const modal = this.createModal({
+        id: 'customer-status',
+        title: `Estado del cliente — ${customer.code}`,
+        size: 'md',
+        bodyHtml: `
+          <div style="margin-bottom:10px;padding:8px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:4px">
+            <div style="font-size:14px;font-weight:800;color:#0a1f36">${escHtml(customer.code)} — ${escHtml(customer.name)}</div>
+            <div style="font-size:12px;color:#334155">${escHtml(customer.address)} · ${escHtml(customer.city)} · Tel: ${escHtml(customer.phone || '—')}</div>
+          </div>
+          <div class="detail-pane" style="margin-top:0">
+            <div class="detail-card">
+              <h4>Saldo y Cartera</h4>
+              <div class="kv-grid">
+                <span class="k">Saldo actual:</span><span class="v">${formatMoney(customer.balance)} €</span>
+                <span class="k">Tarifa:</span><span class="v">${escHtml(customer.pricelistName)}</span>
+                <span class="k">Forma de pago:</span><span class="v">${escHtml(customer.paymentTerm)}</span>
+              </div>
+            </div>
+            <div class="detail-card">
+              <h4>Albaranes sin facturar</h4>
+              <div class="kv-grid">
+                <span class="k">Nº Albaranes pend.:</span><span class="v" id="st-pend-cnt">${this.odoo.isDemo() ? customer.pendingDeliveryCount : '…'}</span>
+                <span class="k">Importe pendiente:</span><span class="v" id="st-pend-tot">${this.odoo.isDemo() ? `${formatMoney(customer.pendingDeliveryTotal)} €` : '…'}</span>
+                <span class="k">Última entrega:</span><span class="v" id="st-pend-date">${this.odoo.isDemo() ? escHtml(customer.lastDeliveryDate) : '…'}</span>
+              </div>
+            </div>
+          </div>
+          ${customer.notes ? `<div style="margin-top:8px;font-size:12px;color:#92400e;background:#fef9c3;padding:6px 8px;border-radius:4px"><strong>Nota:</strong> ${escHtml(customer.notes)}</div>` : ''}
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>Intro</kbd> Aceptar cliente</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-st-cancel">Cancelar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-st-ok">Aceptar (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            done(true);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(false);
+          }
+        },
+      });
+
+      modal.backdrop.querySelector('#btn-st-ok').addEventListener('click', () => done(true));
+      modal.backdrop.querySelector('#btn-st-cancel').addEventListener('click', () => done(false));
+
+      if (!this.odoo.isDemo()) {
+        this.odoo.getCustomerStatus(customer).then((status) => {
+          if (resolved) return;
+          const cnt = modal.backdrop.querySelector('#st-pend-cnt');
+          const tot = modal.backdrop.querySelector('#st-pend-tot');
+          const dt = modal.backdrop.querySelector('#st-pend-date');
+          if (cnt) cnt.textContent = String(status.pendingDeliveryCount);
+          if (tot) tot.textContent = `${formatMoney(status.pendingDeliveryTotal)} €`;
+          if (dt) dt.textContent = status.lastDeliveryDate;
+        });
+      }
+    });
+  }
+
+  // 4. CONSULTA DE ARTÍCULOS (F4 en Código — con F4 Búsqueda Avanzada, F5 Hist. Ventas, F6 Hist. Compras)
+  async openProductLookup(initialQuery = '') {
+    let products = await this.odoo.getProducts();
+    return new Promise((resolve) => {
+      const buildSearchIndex = (list) => {
+        const index = new Map();
+        for (const p of list) {
+          index.set(
+            p,
+            normalizeSearchText(`${p.code || ''} ${p.name || ''} ${p.barcode || ''} ${p.category || ''}`)
+          );
+        }
+        return index;
+      };
+
+      let searchIndex = buildSearchIndex(products);
+      let query = initialQuery;
+      let sortField = 'code';
+      let sortDir = 1; // 1 = asc, -1 = desc
+      let advFilters = { code: '', desc: '', category: '', supplier: '', onlyStock: false };
+      let filtered = [];
+      let selectedIdx = 0;
+      let detailRaf = 0;
+      let resolved = false;
+      let vtable = null;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (detailRaf) cancelAnimationFrame(detailRaf);
+        if (vtable) vtable.destroy();
+        modal.close();
+        resolve(val);
+      };
+
+      const scheduleDetail = () => {
+        if (detailRaf) return;
+        detailRaf = requestAnimationFrame(() => {
+          detailRaf = 0;
+          renderDetail();
+        });
+      };
+
+      const buildProductRowHtml = (p, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td><strong>${escHtml(p.code)}</strong></td>
+          <td title="${escHtml(p.name)}">${escHtml(p.name)}</td>
+          <td>${escHtml(p.barcode || '—')}</td>
+          <td class="num">${p.stock === null ? '…' : p.stock <= 0 ? `<span class="stock-zero">${formatMoney(p.stock)}</span>` : formatMoney(p.stock)}</td>
+          <td class="num"><strong>${formatMoney(p.price)} €</strong></td>
+        </tr>`;
+
+      const moveSelection = (nextIdx) => {
+        if (filtered.length === 0) return;
+        const clamped = Math.max(0, Math.min(filtered.length - 1, nextIdx));
+        if (clamped === selectedIdx) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = clamped;
+        vtable.setSelected(prevIdx, selectedIdx);
+        scheduleDetail();
+      };
+
+      const sortFiltered = () => {
+        filtered.sort((a, b) => {
+          const va = a[sortField];
+          const vb = b[sortField];
+          if (sortField === 'stock' || sortField === 'price') {
+            return ((Number(va) || 0) - (Number(vb) || 0)) * sortDir;
+          }
+          return String(va || '').localeCompare(String(vb || ''), 'es', { numeric: true, sensitivity: 'base' }) * sortDir;
+        });
+      };
+
+      const setSort = (field) => {
+        if (sortField === field) sortDir = -sortDir;
+        else {
+          sortField = field;
+          sortDir = 1;
+        }
+        selectedIdx = 0;
+        sortFiltered();
+        updateSortHeaders();
+        renderRows();
+        renderDetail();
+      };
+
+      const updateSortHeaders = () => {
+        modal.backdrop.querySelectorAll('th.sortable').forEach((th) => {
+          const active = th.dataset.sort === sortField;
+          th.classList.toggle('sort-active', active);
+          const ind = th.querySelector('.sort-ind');
+          if (ind) ind.textContent = active ? (sortDir === 1 ? '▲' : '▼') : '';
+        });
+      };
+
+      const applyFilter = () => {
+        const tokens = normalizeSearchText(query).trim().split(/\s+/).filter(Boolean);
+        const advCode = normalizeSearchText(advFilters.code);
+        const advDesc = normalizeSearchText(advFilters.desc);
+        const advCat = normalizeSearchText(advFilters.category);
+        const advSup = normalizeSearchText(advFilters.supplier);
+        const hasFilter =
+          tokens.length > 0 ||
+          Boolean(advCode || advDesc || advCat || advSup || advFilters.onlyStock);
+
+        filtered = products.filter((p) => {
+          if (tokens.length > 0) {
+            const haystack = searchIndex.get(p) || '';
+            if (!tokens.every((t) => haystack.includes(t))) return false;
+          }
+          if (advCode && !normalizeSearchText(p.code).includes(advCode)) return false;
+          if (advDesc && !normalizeSearchText(p.name).includes(advDesc)) return false;
+          if (advCat && !normalizeSearchText(p.category).includes(advCat)) return false;
+          if (advSup && !normalizeSearchText(p.supplier).includes(advSup)) return false;
+          if (advFilters.onlyStock && (p.stock ?? 0) <= 0) return false;
+          return true;
+        });
+        sortFiltered();
+        if (selectedIdx >= filtered.length) selectedIdx = Math.max(0, filtered.length - 1);
+        if (countLabelEl) {
+          countLabelEl.innerHTML = hasFilter
+            ? `<strong>${filtered.length}</strong> de ${products.length} arts.`
+            : `<strong>${products.length}</strong> arts.`;
+        }
+        updateSortHeaders();
+        renderRows();
+        renderDetail();
+      };
+
+      const renderRows = () => {
+        vtable.setData(filtered, selectedIdx, 'Sin artículos que coincidan');
+      };
+
+      const renderDetail = () => {
+        const p = filtered[selectedIdx];
+        if (!p) {
+          detailEl.innerHTML = '';
+          return;
+        }
+        const costWithTax = p.cost * (1 + (p.taxRate || 21) / 100);
+        const marginPct = p.price > 0 ? ((p.price - p.cost) / p.price) * 100 : 0;
+
+        detailEl.innerHTML = `
+          <div class="detail-card">
+            <h4>Datos de Coste y Stock — ${escHtml(p.category)}</h4>
+            <div class="kv-grid">
+              <span class="k">Tipo IVA:</span><span class="v">${p.taxRate}%</span>
+              <span class="k">Precio última compra:</span><span class="v">${formatMoney(p.lastPurchasePrice)} €</span>
+              <span class="k">Coste estándar:</span><span class="v">${formatMoney(p.cost)} €</span>
+              <span class="k">Coste + Impuestos:</span><span class="v">${formatMoney(costWithTax)} €</span>
+              <span class="k">Precio medio compra:</span><span class="v">${formatMoney(p.avgPurchasePrice)} €</span>
+              <span class="k">Stock Disp. / Virtual:</span><span class="v">${formatMoney(p.stock)} / ${formatMoney(p.virtualStock)} ${escHtml(p.uom)}</span>
+              <span class="k">Margen sobre PVP:</span><span class="v">${marginPct.toFixed(1)}%</span>
+              <span class="k">Proveedor habitual:</span><span class="v">${escHtml(p.supplier || '—')}</span>
+            </div>
+          </div>
+          <div class="detail-card">
+            <h4>Tarifas de Venta (product.pricelist)</h4>
+            <table class="mini-table">
+              <thead>
+                <tr>
+                  <th>TARIFA</th>
+                  <th class="num">% DTO</th>
+                  <th class="num">PVP SIN IVA</th>
+                  <th class="num">PVP CON IVA</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(p.tariffs || [])
+                  .map(
+                    (t) => `
+                  <tr>
+                    <td><strong>${escHtml(t.name)}</strong></td>
+                    <td class="num">${formatMoney(t.dto)}%</td>
+                    <td class="num"><strong>${formatMoney(t.price)} €</strong></td>
+                    <td class="num">${formatMoney(t.price * (1 + (p.taxRate || 21) / 100))} €</td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      };
+
+      const openAdvancedSearch = () => {
+        const advModal = this.createModal({
+          id: 'product-adv-search',
+          title: 'Búsqueda Avanzada de Artículos (F4)',
+          size: 'md',
+          bodyHtml: `
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Código contiene</label>
+                <input type="text" id="adv-code" value="${escHtml(advFilters.code)}" />
+              </div>
+              <div class="form-field">
+                <label>Familia / Categoría</label>
+                <input type="text" id="adv-cat" value="${escHtml(advFilters.category)}" placeholder="Ej. Fachadas, Esmaltes..." />
+              </div>
+              <div class="form-field full">
+                <label>Descripción contiene</label>
+                <input type="text" id="adv-desc" value="${escHtml(advFilters.desc)}" />
+              </div>
+              <div class="form-field">
+                <label>Proveedor</label>
+                <input type="text" id="adv-sup" value="${escHtml(advFilters.supplier)}" placeholder="Ej. Fabricante Demo..." />
+              </div>
+              <div class="form-field" style="justify-content:end">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:16px">
+                  <input type="checkbox" id="adv-stock" ${advFilters.onlyStock ? 'checked' : ''} />
+                  Solo artículos con stock disponible
+                </label>
+              </div>
+            </div>
+          `,
+          footerHtml: `
+            <div class="modal-hints">
+              <span><kbd>Intro</kbd> Aplicar filtro</span>
+              <span><kbd>Esc</kbd> Volver</span>
+            </div>
+            <div>
+              <button type="button" class="btn" id="btn-adv-clear">Limpiar</button>
+              <button type="button" class="btn btn-primary" id="btn-adv-ok">Buscar (Intro)</button>
+            </div>
+          `,
+          onKeyDown: (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              applyAdv();
+              return true;
+            }
+            return false;
+          },
+          onAfterClose: () => searchInp.focus(),
+        });
+
+        const applyAdv = () => {
+          advFilters = {
+            code: advModal.backdrop.querySelector('#adv-code').value.trim(),
+            desc: advModal.backdrop.querySelector('#adv-desc').value.trim(),
+            category: advModal.backdrop.querySelector('#adv-cat').value.trim(),
+            supplier: advModal.backdrop.querySelector('#adv-sup').value.trim(),
+            onlyStock: advModal.backdrop.querySelector('#adv-stock').checked,
+          };
+          advModal.close();
+          selectedIdx = 0;
+          applyFilter();
+        };
+
+        advModal.backdrop.querySelector('#btn-adv-ok').addEventListener('click', applyAdv);
+        advModal.backdrop.querySelector('#btn-adv-clear').addEventListener('click', () => {
+          advFilters = { code: '', desc: '', category: '', supplier: '', onlyStock: false };
+          advModal.close();
+          applyFilter();
+        });
+        advModal.backdrop.querySelector('#adv-desc').focus();
+      };
+
+      const modal = this.createModal({
+        id: 'product-lookup',
+        title: 'Consulta de Artículos (product.product)',
+        size: 'xl',
+        bodyHtml: `
+          <div class="lookup-toolbar">
+            <input type="text" id="prod-search-inp" class="lookup-search" value="${escHtml(initialQuery)}" placeholder="Buscar por cualquier parte del nombre, código o EAN... (F4 Avanz. · F5 Ventas · F6 Compras)" />
+            <span id="prod-count-label" style="font-size:11.5px;color:#64748b;white-space:nowrap"><strong>${products.length}</strong> arts.</span>
+            <button type="button" class="btn" id="btn-prod-refresh" title="Recargar artículos desde Odoo" style="padding:4px 8px;font-size:12px">↻</button>
+            <button type="button" class="btn" id="btn-prod-adv">Búsq. Avanz. <kbd>F4</kbd></button>
+            <button type="button" class="btn" id="btn-prod-hventas">Hist. Ventas <kbd>F5</kbd></button>
+            <button type="button" class="btn" id="btn-prod-hcompras">Hist. Compras <kbd>F6</kbd></button>
+          </div>
+          <div class="lookup-table-wrap">
+            <table class="lookup-table virtual">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="code" style="width:125px" title="Ordenar por Código (Alt+1)">CÓDIGO<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="name" title="Ordenar por Descripción (Alt+2)">DESCRIPCIÓN<span class="sort-ind"></span></th>
+                  <th class="sortable" data-sort="barcode" style="width:155px" title="Ordenar por EAN / Alternativo (Alt+3)">EAN / ALTERNATIVO<span class="sort-ind"></span></th>
+                  <th class="sortable num" data-sort="stock" style="width:88px" title="Ordenar por Stock (Alt+4)">STOCK<span class="sort-ind"></span></th>
+                  <th class="sortable num" data-sort="price" style="width:108px" title="Ordenar por PVP (Alt+5)">PVP BASE<span class="sort-ind"></span></th>
+                </tr>
+              </thead>
+              <tbody id="prod-tbody"></tbody>
+            </table>
+          </div>
+          <div class="detail-pane" id="prod-detail"></div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Navegar</span>
+            <span><kbd>Intro</kbd> Seleccionar</span>
+            <span><kbd>F4</kbd> Búsqueda avanzada</span>
+            <span><kbd>F5</kbd> Hist. Ventas</span>
+            <span><kbd>F6</kbd> Hist. Compras</span>
+            <span><kbd>Esc</kbd> Cerrar</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-prod-cancel">Cancelar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-prod-ok">Aceptar (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            moveSelection(selectedIdx + 1);
+            return true;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            moveSelection(selectedIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown') {
+            e.preventDefault();
+            moveSelection(selectedIdx + 12);
+            return true;
+          }
+          if (e.key === 'PageUp') {
+            e.preventDefault();
+            moveSelection(selectedIdx - 12);
+            return true;
+          }
+          if (e.key === 'F4') {
+            e.preventDefault();
+            openAdvancedSearch();
+            return true;
+          }
+          if (e.key === 'F5' && !e.ctrlKey) {
+            e.preventDefault();
+            const p = filtered[selectedIdx];
+            if (p) this.openProductSalesHistory(p, null, () => searchInp.focus());
+            return true;
+          }
+          if (e.key === 'F6') {
+            e.preventDefault();
+            const p = filtered[selectedIdx];
+            if (p) this.openProductPurchaseHistory(p, () => searchInp.focus());
+            return true;
+          }
+          if (e.altKey && /^[1-5]$/.test(e.key)) {
+            e.preventDefault();
+            const map = ['code', 'name', 'barcode', 'stock', 'price'];
+            setSort(map[Number(e.key) - 1]);
+            return true;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (filtered[selectedIdx]) done(filtered[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (vtable) vtable.destroy();
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const searchInp = modal.backdrop.querySelector('#prod-search-inp');
+      const countLabelEl = modal.backdrop.querySelector('#prod-count-label');
+      const refreshBtn = modal.backdrop.querySelector('#btn-prod-refresh');
+      const tbody = modal.backdrop.querySelector('#prod-tbody');
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      const detailEl = modal.backdrop.querySelector('#prod-detail');
+
+      refreshBtn.addEventListener('click', async () => {
+        refreshBtn.disabled = true;
+        try {
+          products = await this.odoo.getProducts(true);
+          searchIndex = buildSearchIndex(products);
+          selectedIdx = 0;
+          applyFilter();
+        } finally {
+          refreshBtn.disabled = false;
+          searchInp.focus();
+        }
+      });
+
+      vtable = createVirtualTable({
+        tableWrap,
+        tbody,
+        colCount: 5,
+        rowHeight: 27,
+        overscan: 8,
+        buildRowHtml: buildProductRowHtml,
+      });
+
+      modal.backdrop.querySelectorAll('th.sortable').forEach((th) => {
+        th.addEventListener('click', () => {
+          setSort(th.dataset.sort);
+          searchInp.focus();
+        });
+      });
+
+      searchInp.addEventListener('input', () => {
+        query = searchInp.value;
+        selectedIdx = 0;
+        applyFilter();
+      });
+
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
+      });
+      tbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        done(filtered[Number(tr.dataset.idx)]);
+      });
+
+      modal.backdrop.querySelector('#btn-prod-adv').addEventListener('click', openAdvancedSearch);
+      modal.backdrop.querySelector('#btn-prod-hventas').addEventListener('click', () => {
+        const p = filtered[selectedIdx];
+        if (p) this.openProductSalesHistory(p, null, () => searchInp.focus());
+      });
+      modal.backdrop.querySelector('#btn-prod-hcompras').addEventListener('click', () => {
+        const p = filtered[selectedIdx];
+        if (p) this.openProductPurchaseHistory(p, () => searchInp.focus());
+      });
+      modal.backdrop.querySelector('#btn-prod-cancel').addEventListener('click', () => done(null));
+      modal.backdrop.querySelector('#btn-prod-ok').addEventListener('click', () => {
+        if (filtered[selectedIdx]) done(filtered[selectedIdx]);
+      });
+
+      applyFilter();
+      searchInp.focus();
+      searchInp.select();
+    });
+  }
+
+  // 5. HISTÓRICO DE VENTAS (F5 global o Ctrl+H filtrado por cliente + artículo)
+  async openProductSalesHistory(product, customer = null, onAfterClose = null) {
+    const rows = await this.odoo.getProductSalesHistory(product.id, customer ? customer.id : null);
+    return new Promise((resolve) => {
+      let selectedIdx = 0;
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const render = () => {
+        tbody.innerHTML =
+          rows.length === 0
+            ? `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">No hay ventas anteriores registradas${customer ? ` para ${escHtml(customer.name)}` : ''}.</td></tr>`
+            : rows
+                .map(
+                  (r, i) => `
+              <tr class="${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+                <td>${escHtml(r.date)}</td>
+                <td>${escHtml(r.docType)}</td>
+                <td><strong>${escHtml(r.docNum)}</strong></td>
+                <td>${escHtml(r.customerName)}</td>
+                <td class="num">${formatMoney(r.qty)}</td>
+                <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
+                <td class="num">${formatMoney(r.discount)}%</td>
+              </tr>`
+                )
+                .join('');
+      };
+
+      const title = customer
+        ? `Histórico de ventas: ${product.code} → ${customer.name} (Ctrl+H)`
+        : `Histórico de ventas artículo: ${product.code} — ${product.name}`;
+
+      const modal = this.createModal({
+        id: customer ? 'client-product-history' : 'product-sales-history',
+        title,
+        size: 'lg',
+        bodyHtml: `
+          <div style="margin-bottom:8px;font-weight:700;color:#0f2d4d">
+            ${escHtml(product.code)} — ${escHtml(product.name)}
+            ${customer ? `<span style="color:#0284c7"> · Cliente: ${escHtml(customer.name)}</span>` : ''}
+          </div>
+          <div class="lookup-table-wrap" style="height:290px">
+            <table class="lookup-table">
+              <thead>
+                <tr>
+                  <th style="width:95px">FECHA</th>
+                  <th style="width:85px">TIPO</th>
+                  <th style="width:130px">DOCUMENTO</th>
+                  <th>CLIENTE</th>
+                  <th class="num" style="width:75px">CANT.</th>
+                  <th class="num" style="width:95px">PRECIO €</th>
+                  <th class="num" style="width:70px">DTO.%</th>
+                </tr>
+              </thead>
+              <tbody id="hist-sales-tbody"></tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            ${customer && rows.length > 0 ? '<span><kbd>Intro</kbd> Aplicar este precio a la línea</span>' : ''}
+            <span><kbd>Esc</kbd> Volver</span>
+          </div>
+          <div>
+            ${customer && rows.length > 0 ? '<button type="button" class="btn btn-primary" id="btn-hist-apply">Aplicar precio (Intro)</button>' : ''}
+            <button type="button" class="btn" id="btn-hist-close">Cerrar (Esc)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && rows.length > 0) {
+            e.preventDefault();
+            selectedIdx = Math.min(rows.length - 1, selectedIdx + 1);
+            render();
+            return true;
+          }
+          if (e.key === 'ArrowUp' && rows.length > 0) {
+            e.preventDefault();
+            selectedIdx = Math.max(0, selectedIdx - 1);
+            render();
+            return true;
+          }
+          if (e.key === 'Enter' && customer && rows[selectedIdx]) {
+            e.preventDefault();
+            done(rows[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (onAfterClose) onAfterClose();
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const tbody = modal.backdrop.querySelector('#hist-sales-tbody');
+      render();
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        selectedIdx = Number(tr.dataset.idx);
+        render();
+      });
+      if (customer) {
+        tbody.addEventListener('dblclick', (e) => {
+          const tr = e.target.closest('tr[data-idx]');
+          if (tr) done(rows[Number(tr.dataset.idx)]);
+        });
+        const applyBtn = modal.backdrop.querySelector('#btn-hist-apply');
+        if (applyBtn) applyBtn.addEventListener('click', () => done(rows[selectedIdx]));
+      }
+      modal.backdrop.querySelector('#btn-hist-close').addEventListener('click', () => done(null));
+    });
+  }
+
+  // 6. HISTÓRICO DE COMPRAS DEL ARTÍCULO (F6)
+  async openProductPurchaseHistory(product, onAfterClose = null) {
+    const rows = await this.odoo.getProductPurchaseHistory(product.id);
+    return new Promise((resolve) => {
+      const modal = this.createModal({
+        id: 'product-purchase-history',
+        title: `Histórico de compras: ${product.code} — ${product.name}`,
+        size: 'lg',
+        bodyHtml: `
+          <div class="lookup-table-wrap" style="height:280px">
+            <table class="lookup-table">
+              <thead>
+                <tr>
+                  <th style="width:100px">FECHA</th>
+                  <th style="width:130px">DOCUMENTO</th>
+                  <th>PROVEEDOR</th>
+                  <th class="num" style="width:80px">CANTIDAD</th>
+                  <th class="num" style="width:100px">PRECIO €</th>
+                  <th class="num" style="width:75px">DTO.%</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  rows.length === 0
+                    ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">Sin compras anteriores registradas.</td></tr>`
+                    : rows
+                        .map(
+                          (r) => `
+                      <tr>
+                        <td>${escHtml(r.date)}</td>
+                        <td><strong>${escHtml(r.docNum)}</strong></td>
+                        <td>${escHtml(r.supplier)}</td>
+                        <td class="num">${formatMoney(r.qty)}</td>
+                        <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
+                        <td class="num">${formatMoney(r.discount)}%</td>
+                      </tr>`
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints"><span><kbd>Esc</kbd> Volver a consulta de artículos</span></div>
+          <button type="button" class="btn" id="btn-pch-close">Cerrar (Esc)</button>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            modal.close();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (onAfterClose) onAfterClose();
+          resolve();
+        },
+      });
+      modal.backdrop.querySelector('#btn-pch-close').addEventListener('click', () => modal.close());
+    });
+  }
+
+  // 7. ALERTA DE STOCK ("Artículo sin stock disponible", se cierra con Esc o Intro)
+  openStockAlert(productName, currentStock, requestedQty) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = () => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve();
+      };
+
+      const modal = this.createModal({
+        id: 'stock-alert',
+        title: 'Información de Almacén',
+        size: 'sm',
+        bodyHtml: `
+          <div class="alert-box">
+            <div class="alert-icon">⚠️</div>
+            <div>
+              <div style="color:#991b1b;font-size:15px;margin-bottom:4px">Artículo sin stock disponible</div>
+              <div style="font-size:12.5px;color:#334155">${escHtml(productName)}</div>
+              <div style="font-size:12px;color:#64748b;margin-top:4px">
+                Stock actual: <strong>${formatMoney(currentStock)}</strong> · Solicitado: <strong>${formatMoney(requestedQty)}</strong>
+              </div>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints"><span><kbd>Intro</kbd> o <kbd>Esc</kbd> Continuar igualmente</span></div>
+          <button type="button" class="btn btn-primary" id="btn-stock-ok">Aceptar (Intro)</button>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'Enter' || e.key === 'Escape') {
+            e.preventDefault();
+            done();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve();
+          }
+        },
+      });
+      modal.backdrop.querySelector('#btn-stock-ok').addEventListener('click', done);
+    });
+  }
+
+  // 8. DATOS DEL DOCUMENTO (F10 en Albarán / Factura / Pedido / Presupuesto)
+  openDocDataModal(doc) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'doc-data-modal',
+        title: `Datos del documento — ${doc.type.title}`,
+        size: 'md',
+        bodyHtml: `
+          <div class="form-grid">
+            <div class="form-field full">
+              <label>Dirección de envío / obra</label>
+              <input type="text" id="dd-ship-addr" value="${escHtml(doc.shippingAddress)}" />
+            </div>
+            <div class="form-field">
+              <label>Persona de contacto</label>
+              <input type="text" id="dd-contact" value="${escHtml(doc.contact)}" />
+            </div>
+            <div class="form-field">
+              <label>Su Nº Pedido / Referencia</label>
+              <input type="text" id="dd-client-ref" value="${escHtml(doc.clientOrderRef)}" />
+            </div>
+            <div class="form-field">
+              <label>Forma de pago</label>
+              <input type="text" id="dd-payterm" value="${escHtml(doc.paymentTerm)}" />
+            </div>
+            <div class="form-field">
+              <label>Gastos de envío (€)</label>
+              <input type="text" id="dd-ship-cost" class="num" value="${formatMoney(doc.shippingCost)}" />
+            </div>
+            <div class="form-field">
+              <label>Descuento comercial (%)</label>
+              <input type="text" id="dd-global-dto" class="num" value="${formatMoney(doc.globalDiscount)}" />
+            </div>
+            <div class="form-field">
+              <label>Dto. pronto pago (%)</label>
+              <input type="text" id="dd-early-dto" class="num" value="${formatMoney(doc.earlyPayDiscount)}" />
+            </div>
+            <div class="form-field full">
+              <label>Observaciones del documento</label>
+              <textarea id="dd-notes" rows="3">${escHtml(doc.notes)}</textarea>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>Tab</kbd> / <kbd>Intro</kbd> Siguiente campo</span>
+            <span><kbd>F10</kbd> Confirmar documento</span>
+            <span><kbd>Esc</kbd> Volver</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-dd-cancel">Volver (Esc)</button>
+            <button type="button" class="btn btn-success" id="btn-dd-ok">Confirmar (F10)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'F10') {
+            e.preventDefault();
+            submit();
+            return true;
+          }
+          if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') {
+            e.preventDefault();
+            const inputs = Array.from(modal.backdrop.querySelectorAll('input, textarea'));
+            const idx = inputs.indexOf(e.target);
+            if (idx >= 0 && idx < inputs.length - 1) {
+              inputs[idx + 1].focus();
+              inputs[idx + 1].select?.();
+            } else {
+              submit();
+            }
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const submit = () => {
+        done({
+          shippingAddress: modal.backdrop.querySelector('#dd-ship-addr').value.trim(),
+          contact: modal.backdrop.querySelector('#dd-contact').value.trim(),
+          clientOrderRef: modal.backdrop.querySelector('#dd-client-ref').value.trim(),
+          paymentTerm: modal.backdrop.querySelector('#dd-payterm').value.trim(),
+          shippingCost: parseLocaleNumber(modal.backdrop.querySelector('#dd-ship-cost').value),
+          globalDiscount: parseLocaleNumber(modal.backdrop.querySelector('#dd-global-dto').value),
+          earlyPayDiscount: parseLocaleNumber(modal.backdrop.querySelector('#dd-early-dto').value),
+          notes: modal.backdrop.querySelector('#dd-notes').value.trim(),
+        });
+      };
+
+      modal.backdrop.querySelector('#btn-dd-ok').addEventListener('click', submit);
+      modal.backdrop.querySelector('#btn-dd-cancel').addEventListener('click', () => done(null));
+      const firstInp = modal.backdrop.querySelector('#dd-ship-addr');
+      firstInp.focus();
+      firstInp.select();
+    });
+  }
+
+  // 9. MÉTODO DE COBRO / ENTREGA A CUENTA (F10 en TPV y paso 2 en Albarán/Factura)
+  openPaymentModal(grandTotal, { isDeposit = false } = {}) {
+    const methods = this.odoo.getPaymentMethods();
+    return new Promise((resolve) => {
+      let selectedIdx = 0;
+      let resolved = false;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const renderMethods = () => {
+        ul.innerHTML = methods
+          .map(
+            (m, i) => `
+            <li class="pay-method-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+              <span>${escHtml(m.code)} ${escHtml(m.name)}</span>
+              <span>${i === selectedIdx ? '◀' : ''}</span>
+            </li>`
+          )
+          .join('');
+      };
+
+      const updateCalc = () => {
+        const delivered = parseLocaleNumber(amtInp.value);
+        const pending = Math.max(0, grandTotal - delivered);
+        const change = Math.max(0, delivered - grandTotal);
+        pendingEl.textContent = `${formatMoney(pending)} €`;
+        deliveredEl.textContent = `${formatMoney(delivered)} €`;
+        changeEl.textContent = `${formatMoney(change)} €`;
+      };
+
+      const confirm = () => {
+        const delivered = parseLocaleNumber(amtInp.value);
+        done({
+          skipped: false,
+          method: methods[selectedIdx],
+          delivered,
+          change: Math.max(0, delivered - grandTotal),
+        });
+      };
+
+      const modal = this.createModal({
+        id: 'payment-modal',
+        title: isDeposit ? 'Entrega a cuenta (Opcional — Esc para omitir)' : 'Método de Cobro — Cierre de Documento',
+        size: 'md',
+        bodyHtml: `
+          <div class="payment-grid">
+            <ul class="pay-methods-list" id="pay-methods-ul"></ul>
+            <div class="pay-right-panel">
+              <div class="pay-amount-box">
+                <label for="pay-delivered-inp">ENTREGA (€) — Total: ${formatMoney(grandTotal)} €</label>
+                <input type="text" id="pay-delivered-inp" class="pay-big-input" value="${isDeposit ? '0,00' : formatMoney(grandTotal)}" autocomplete="off" />
+              </div>
+              <div class="pay-summary-lines">
+                <span>TOTAL DOCUMENTO:</span><span class="val">${formatMoney(grandTotal)} €</span>
+                <span>ENTREGADO:</span><span class="val" id="pay-lbl-delivered">0,00 €</span>
+                <span>PENDIENTE:</span><span class="val pending-val" id="pay-lbl-pending">0,00 €</span>
+                <span>CAMBIO:</span><span class="val change-val" id="pay-lbl-change">0,00 €</span>
+              </div>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Cambiar método</span>
+            <span><kbd>Intro</kbd> / <kbd>F10</kbd> Confirmar</span>
+            <span><kbd>Esc</kbd> ${isDeposit ? 'Sin entrega a cuenta' : 'Cancelar'}</span>
+          </div>
+          <div>
+            ${isDeposit ? '<button type="button" class="btn" id="btn-pay-skip">Sin entrega (Esc)</button>' : '<button type="button" class="btn" id="btn-pay-cancel">Cancelar (Esc)</button>'}
+            <button type="button" class="btn btn-success" id="btn-pay-ok">Confirmar (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            selectedIdx = (selectedIdx + 1) % methods.length;
+            renderMethods();
+            return true;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            selectedIdx = (selectedIdx - 1 + methods.length) % methods.length;
+            renderMethods();
+            return true;
+          }
+          if (e.key === 'Enter' || e.key === 'F10') {
+            e.preventDefault();
+            confirm();
+            return true;
+          }
+          if (e.key === 'Escape' && isDeposit) {
+            e.preventDefault();
+            done({ skipped: true, method: null, delivered: 0, change: 0 });
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(isDeposit ? { skipped: true, method: null, delivered: 0, change: 0 } : null);
+          }
+        },
+      });
+
+      const ul = modal.backdrop.querySelector('#pay-methods-ul');
+      const amtInp = modal.backdrop.querySelector('#pay-delivered-inp');
+      const deliveredEl = modal.backdrop.querySelector('#pay-lbl-delivered');
+      const pendingEl = modal.backdrop.querySelector('#pay-lbl-pending');
+      const changeEl = modal.backdrop.querySelector('#pay-lbl-change');
+
+      ul.addEventListener('click', (e) => {
+        const li = e.target.closest('.pay-method-item');
+        if (!li) return;
+        selectedIdx = Number(li.dataset.idx);
+        renderMethods();
+        amtInp.focus();
+      });
+
+      amtInp.addEventListener('input', updateCalc);
+      modal.backdrop.querySelector('#btn-pay-ok').addEventListener('click', confirm);
+      const skipBtn = modal.backdrop.querySelector('#btn-pay-skip');
+      if (skipBtn) skipBtn.addEventListener('click', () => done({ skipped: true, method: null, delivered: 0, change: 0 }));
+      const cancelBtn = modal.backdrop.querySelector('#btn-pay-cancel');
+      if (cancelBtn) cancelBtn.addEventListener('click', () => done(null));
+
+      renderMethods();
+      updateCalc();
+      amtInp.focus();
+      amtInp.select();
+    });
+  }
+
+  // 10. DIÁLOGO DE IMPRESIÓN (tras grabar el documento)
+  openPrintModal(savedResult, isTpv) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'print-modal',
+        title: `Documento guardado: ${savedResult.ref} — Imprimir`,
+        size: 'sm',
+        bodyHtml: `
+          <div style="margin-bottom:10px;padding:8px;background:#dcfce7;border:1px solid #16a34a;border-radius:4px;color:#14532d;font-weight:700">
+            ✔ Grabado correctamente en ${escHtml(savedResult.model)} (${escHtml(savedResult.ref)})
+          </div>
+          <div class="form-grid">
+            <div class="form-field full">
+              <label>Formato de salida</label>
+              <select id="prn-format">
+                <option value="ticket" ${isTpv ? 'selected' : ''}>Ticket 80mm (Impresora térmica / TPV)</option>
+                <option value="a4" ${!isTpv ? 'selected' : ''}>Documento A4 (Impresora comercial)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Nº de copias</label>
+              <input type="number" id="prn-copies" value="1" min="1" max="5" />
+            </div>
+            <div class="form-field" style="justify-content:end">
+              <label style="display:flex;align-items:center;gap:6px;margin-top:16px">
+                <input type="checkbox" id="prn-unvalued" /> Sin valorar
+              </label>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>Intro</kbd> Imprimir</span>
+            <span><kbd>Esc</kbd> No imprimir</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-prn-skip">No imprimir (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-prn-ok">Imprimir (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            done({
+              print: true,
+              format: modal.backdrop.querySelector('#prn-format').value,
+              unvalued: modal.backdrop.querySelector('#prn-unvalued').checked,
+            });
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve({ print: false });
+          }
+        },
+      });
+
+      modal.backdrop.querySelector('#btn-prn-ok').addEventListener('click', () => {
+        done({
+          print: true,
+          format: modal.backdrop.querySelector('#prn-format').value,
+          unvalued: modal.backdrop.querySelector('#prn-unvalued').checked,
+        });
+      });
+      modal.backdrop.querySelector('#btn-prn-skip').addEventListener('click', () => done({ print: false }));
+    });
+  }
+
+  // 11. BUSCAR DOCUMENTOS GUARDADOS (F2)
+  async openSearchDocsModal() {
+    const docs = await this.odoo.getRecentDocuments();
+    return new Promise((resolve) => {
+      let selectedIdx = 0;
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const render = () => {
+        tbody.innerHTML =
+          docs.length === 0
+            ? `<tr><td colspan="5" style="text-align:center;padding:24px;color:#64748b">Todavía no hay documentos guardados en esta sesión.</td></tr>`
+            : docs
+                .map(
+                  (d, i) => `
+              <tr class="${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+                <td><strong>${escHtml(d.ref)}</strong></td>
+                <td>${escHtml(d.typeLabel)}</td>
+                <td>${escHtml(d.date)}</td>
+                <td>${escHtml(d.customer?.name || '—')}</td>
+                <td class="num"><strong>${formatMoney(d.totals?.grandTotal || 0)} €</strong></td>
+              </tr>`
+                )
+                .join('');
+      };
+
+      const modal = this.createModal({
+        id: 'search-docs',
+        title: 'Documentos Recientes (F2)',
+        size: 'lg',
+        bodyHtml: `
+          <div class="lookup-table-wrap" style="height:310px">
+            <table class="lookup-table">
+              <thead>
+                <tr>
+                  <th style="width:140px">NÚMERO</th>
+                  <th style="width:110px">TIPO</th>
+                  <th style="width:95px">FECHA</th>
+                  <th>CLIENTE</th>
+                  <th class="num" style="width:115px">TOTAL €</th>
+                </tr>
+              </thead>
+              <tbody id="sdocs-tbody"></tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Seleccionar</span>
+            <span><kbd>Intro</kbd> Reimprimir</span>
+            <span><kbd>Esc</kbd> Cerrar</span>
+          </div>
+          <div>
+            ${docs.length > 0 ? '<button type="button" class="btn btn-primary" id="btn-sdocs-print">Reimprimir (Intro)</button>' : ''}
+            <button type="button" class="btn" id="btn-sdocs-close">Cerrar (Esc)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && docs.length > 0) {
+            e.preventDefault();
+            selectedIdx = Math.min(docs.length - 1, selectedIdx + 1);
+            render();
+            return true;
+          }
+          if (e.key === 'ArrowUp' && docs.length > 0) {
+            e.preventDefault();
+            selectedIdx = Math.max(0, selectedIdx - 1);
+            render();
+            return true;
+          }
+          if (e.key === 'Enter' && docs[selectedIdx]) {
+            e.preventDefault();
+            done(docs[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const tbody = modal.backdrop.querySelector('#sdocs-tbody');
+      render();
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (tr) {
+          selectedIdx = Number(tr.dataset.idx);
+          render();
+        }
+      });
+      const prnBtn = modal.backdrop.querySelector('#btn-sdocs-print');
+      if (prnBtn) prnBtn.addEventListener('click', () => done(docs[selectedIdx]));
+      modal.backdrop.querySelector('#btn-sdocs-close').addEventListener('click', () => done(null));
+    });
+  }
+
+  // 12. APARCAR / RECUPERAR DOCUMENTOS (F11)
+  openParkedModal(parkedList, canParkCurrent) {
+    return new Promise((resolve) => {
+      const items = [];
+      if (canParkCurrent) {
+        items.push({ action: 'park', label: '➕ Aparcar documento actual y abrir uno nuevo' });
+      }
+      parkedList.forEach((p, idx) => {
+        items.push({
+          action: 'recall',
+          idx,
+          label: `Recuperar: ${p.type.label} — ${p.customer?.name || 'Sin cliente'} (${p.lines.filter((l) => l.productId || l.code).length} líneas · ${formatMoney(p.savedTotal)} €)`,
+        });
+      });
+
+      let selectedIdx = 0;
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const render = () => {
+        ul.innerHTML =
+          items.length === 0
+            ? `<li class="doc-selector-item">No hay documentos aparcados y el documento actual está vacío.</li>`
+            : items
+                .map(
+                  (it, i) => `
+              <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+                <span>${escHtml(it.label)}</span>
+              </li>`
+                )
+                .join('');
+      };
+
+      const modal = this.createModal({
+        id: 'parked-modal',
+        title: 'Aparcar / Recuperar Documentos (F11)',
+        size: 'md',
+        bodyHtml: `<ul class="doc-selector-list" id="parked-ul"></ul>`,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Elegir</span>
+            <span><kbd>Intro</kbd> Ejecutar</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <button type="button" class="btn" id="btn-park-close">Cerrar (Esc)</button>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && items.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx + 1) % items.length;
+            render();
+            return true;
+          }
+          if (e.key === 'ArrowUp' && items.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx - 1 + items.length) % items.length;
+            render();
+            return true;
+          }
+          if (e.key === 'Enter' && items[selectedIdx]) {
+            e.preventDefault();
+            done(items[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const ul = modal.backdrop.querySelector('#parked-ul');
+      render();
+      ul.addEventListener('click', (e) => {
+        const li = e.target.closest('.doc-selector-item');
+        if (li && items[Number(li.dataset.idx)]) done(items[Number(li.dataset.idx)]);
+      });
+      modal.backdrop.querySelector('#btn-park-close').addEventListener('click', () => done(null));
+    });
+  }
+
+  // 13. CONFIGURACIÓN CONEXIÓN ODOO 19 (F12)
+  openOdooConfigModal() {
+    const cfg = { ...this.odoo.config };
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'odoo-config',
+        title: 'Conexión Backend Odoo — F12',
+        size: 'md',
+        bodyHtml: `
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Modo de funcionamiento</label>
+              <select id="cfg-mode">
+                <option value="odoo" ${cfg.mode === 'odoo' ? 'selected' : ''}>Odoo Live (Servidor Odoo)</option>
+                <option value="demo" ${cfg.mode === 'demo' ? 'selected' : ''}>Modo Demo Local (Sin servidor)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Protocolo Odoo 19</label>
+              <select id="cfg-protocol">
+                <option value="jsonrpc" ${(cfg.protocol || 'jsonrpc') === 'jsonrpc' ? 'selected' : ''}>JSON-RPC (Usuario + Contraseña o API Key)</option>
+                <option value="json2" ${cfg.protocol === 'json2' ? 'selected' : ''}>Odoo 19 JSON-2 (/json/2 · Solo API Key)</option>
+              </select>
+            </div>
+            <div class="form-field full">
+              <label>URL de tu servidor Odoo 19</label>
+              <div style="display:flex;gap:6px">
+                <input type="text" id="cfg-url" style="flex:1" value="${escHtml(cfg.odooUrl || 'http://localhost:8069')}" placeholder="http://localhost:8069" />
+                <button type="button" class="btn" id="btn-cfg-dbs">Detectar BDs</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label>Base de Datos (db)</label>
+              <input type="text" id="cfg-db" value="${escHtml(cfg.db || 'odoo-db')}" placeholder="odoo-db" />
+            </div>
+            <div class="form-field">
+              <label>Usuario (login / email)</label>
+              <input type="text" id="cfg-user" value="${escHtml(cfg.username)}" placeholder="admin" />
+            </div>
+            <div class="form-field full">
+              <label>Contraseña o API Key de Odoo 19</label>
+              <input type="password" id="cfg-apikey" value="${escHtml(cfg.apiKey)}" placeholder="Contraseña de Odoo (en JSON-RPC) o API Key (en JSON-2 / JSON-RPC)" />
+            </div>
+            <div class="form-field">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="cfg-proxy" ${cfg.useProxy !== false ? 'checked' : ''} />
+                Usar proxy local (evita CORS)
+              </label>
+            </div>
+            <div class="form-field">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="cfg-hud" ${cfg.showKeystrokeHud !== false ? 'checked' : ''} />
+                Mostrar indicador visual de teclas
+              </label>
+            </div>
+            <div class="form-field full" style="background:#f0f9ff;border:1px solid #bae6fd;padding:7px 9px;border-radius:4px;font-size:11.5px;color:#0f2d4d">
+              <strong>Modo Sin VeriFactu (hasta 2028):</strong> Las facturas y facturas simplificadas se publican como <code>account.move</code> estándar en Odoo 19 sin envío automático a la AEAT. Al probar la conexión comprobamos si algún módulo VeriFactu está instalado.
+            </div>
+          </div>
+          <div id="cfg-status" style="margin-top:10px;font-size:12px;font-weight:700;line-height:1.45"></div>
+        `,
+        footerHtml: `
+          <div class="modal-hints"><span><kbd>F10</kbd> Guardar y conectar</span><span><kbd>Esc</kbd> Cerrar</span></div>
+          <div>
+            <button type="button" class="btn" id="btn-cfg-test">Probar conexión</button>
+            <button type="button" class="btn btn-primary" id="btn-cfg-save">Guardar y Conectar (F10)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'F10') {
+            e.preventDefault();
+            save();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const readForm = () => ({
+        mode: modal.backdrop.querySelector('#cfg-mode').value,
+        protocol: modal.backdrop.querySelector('#cfg-protocol').value,
+        odooUrl: modal.backdrop.querySelector('#cfg-url').value.trim(),
+        db: modal.backdrop.querySelector('#cfg-db').value.trim(),
+        username: modal.backdrop.querySelector('#cfg-user').value.trim(),
+        apiKey: modal.backdrop.querySelector('#cfg-apikey').value,
+        useProxy: modal.backdrop.querySelector('#cfg-proxy').checked,
+        showKeystrokeHud: modal.backdrop.querySelector('#cfg-hud').checked,
+      });
+
+      const statusEl = modal.backdrop.querySelector('#cfg-status');
+
+      modal.backdrop.querySelector('#btn-cfg-dbs').addEventListener('click', async () => {
+        const url = modal.backdrop.querySelector('#cfg-url').value.trim();
+        statusEl.style.color = '#0284c7';
+        statusEl.textContent = `Consultando bases de datos en ${url}...`;
+        try {
+          const dbs = await this.odoo.listDatabases(url);
+          if (dbs.length > 0) {
+            modal.backdrop.querySelector('#cfg-db').value = dbs[0];
+            statusEl.style.color = '#15803d';
+            statusEl.textContent = `✔ Bases de datos detectadas: ${dbs.join(', ')}`;
+          } else {
+            statusEl.style.color = '#b45309';
+            statusEl.textContent = 'No se listaron bases de datos (list_db podría estar desactivado).';
+          }
+        } catch (err) {
+          statusEl.style.color = '#dc2626';
+          statusEl.textContent = `✘ No se pudo consultar ${url}: ${err.message}`;
+        }
+      });
+
+      const testConn = async () => {
+        const next = readForm();
+        this.odoo.saveConfig(next);
+        statusEl.style.color = '#0284c7';
+        statusEl.textContent = `Probando conexión con ${next.odooUrl} (${next.db})...`;
+        try {
+          const res = await this.odoo.authenticate();
+          const vfMsg = res.verifactu?.installed
+            ? ` ⚠️ Aviso: módulo(s) VeriFactu instalados (${res.verifactu.modules.join(', ')}) — revisa Contabilidad → Ajustes para mantenerlo desactivado hasta 2028.`
+            : ' ✔ VeriFactu: no instalado (facturación estándar sin AEAT).';
+          statusEl.style.color = '#15803d';
+          statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Tarifas: ${this.odoo.cachedPricelists.length} · Métodos pago: ${this.odoo.getPaymentMethods().length}.${vfMsg}`;
+        } catch (err) {
+          statusEl.style.color = '#dc2626';
+          statusEl.textContent = `✘ Error: ${err.message}`;
+        }
+      };
+
+      const save = () => {
+        const next = readForm();
+        this.odoo.saveConfig(next);
+        done(next);
+      };
+
+      modal.backdrop.querySelector('#btn-cfg-test').addEventListener('click', testConn);
+      modal.backdrop.querySelector('#btn-cfg-save').addEventListener('click', save);
+      modal.backdrop.querySelector('#cfg-user').focus();
+    });
+  }
+
+  // 14. AYUDA / MAPA DE ATAJOS (F1)
+  openHelpModal() {
+    this.createModal({
+      id: 'help-modal',
+      title: 'Mapa de Atajos de Teclado (100% Sin Ratón) — F1',
+      size: 'md',
+      bodyHtml: `
+        <table class="mini-table" style="font-size:13px">
+          <tbody>
+            <tr><td><kbd>Ctrl+N</kbd></td><td>Cambiar tipo de documento (Factura, Fra. S., Albarán, Pedido, Proforma, Presupuesto)</td></tr>
+            <tr><td><kbd>F4</kbd> (en Cliente)</td><td>Abrir <strong>Consulta de Clientes</strong> con ficha resumen y estado del cliente</td></tr>
+            <tr><td><kbd>F4</kbd> (en Código)</td><td>Abrir <strong>Consulta de Artículos</strong> (costes, stock, tarifas)</td></tr>
+            <tr><td><kbd>F4</kbd> (dentro de Artículos)</td><td>Abrir <strong>Búsqueda Avanzada</strong> por código, descripción, familia, proveedor y stock</td></tr>
+            <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> (en Artículos)</td><td>Ver <strong>Histórico de Ventas</strong> / <strong>Histórico de Compras</strong> del artículo</td></tr>
+            <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → Cantidad → (Coste) → Precio → Dto → Nueva línea</td></tr>
+            <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa/desactiva <strong>Coste en Tiempo Real</strong> (para modificar el coste y calcular beneficio neto al vuelo)</td></tr>
+            <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
+            <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
+            <tr><td><kbd>F11</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
+            <tr><td><kbd>F2</kbd></td><td>Buscar y reimprimir documentos recientes</td></tr>
+            <tr><td><kbd>F3</kbd> / <kbd>F7</kbd> / <kbd>F8</kbd></td><td>Ir a Cliente / Descuento global rápido / Observaciones rápidas</td></tr>
+            <tr><td><kbd>Ctrl+Supr</kbd></td><td>Eliminar la línea actual</td></tr>
+            <tr><td><kbd>F12</kbd></td><td>Configurar conexión con tu servidor <strong>Odoo (JSON-RPC)</strong> o volver a Modo Demo</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Cerrar modal actual o cancelar paso</td></tr>
+          </tbody>
+        </table>
+      `,
+      footerHtml: `
+        <div class="modal-hints"><span><kbd>Esc</kbd> o <kbd>Intro</kbd> Cerrar</span></div>
+        <button type="button" class="btn btn-primary" id="btn-help-close">Entendido (Esc)</button>
+      `,
+      onKeyDown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          return false;
+        }
+        return false;
+      },
+    });
+    const btn = document.querySelector('#btn-help-close');
+    if (btn) btn.addEventListener('click', () => this.keyboard.topModal()?.onClose());
+  }
+
+  // PROMPT RÁPIDO (para F7 Descuento Global o F8 Observaciones)
+  openQuickInputModal({ title, label, value = '', multiline = false }) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'quick-input',
+        title,
+        size: 'sm',
+        bodyHtml: `
+          <div class="form-field">
+            <label>${escHtml(label)}</label>
+            ${
+              multiline
+                ? `<textarea id="qi-inp" rows="4">${escHtml(value)}</textarea>`
+                : `<input type="text" id="qi-inp" value="${escHtml(value)}" autocomplete="off" />`
+            }
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints"><span><kbd>${multiline ? 'F10' : 'Intro'}</kbd> Aceptar</span><span><kbd>Esc</kbd> Cancelar</span></div>
+          <button type="button" class="btn btn-primary" id="btn-qi-ok">Aceptar</button>
+        `,
+        onKeyDown: (e) => {
+          if ((e.key === 'Enter' && !multiline) || e.key === 'F10') {
+            e.preventDefault();
+            done(inp.value);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+      const inp = modal.backdrop.querySelector('#qi-inp');
+      modal.backdrop.querySelector('#btn-qi-ok').addEventListener('click', () => done(inp.value));
+      inp.focus();
+      inp.select?.();
+    });
+  }
+}

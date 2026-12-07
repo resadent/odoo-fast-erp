@@ -1,0 +1,1114 @@
+// Aplicación principal Odoo FastERP — Control total por teclado, rejilla editable y sincronización Odoo
+import { DOC_TYPES } from './demo-data.js';
+import { OdooClient } from './odoo-api.js';
+import {
+  createEmptyLine,
+  createNewDocument,
+  calculateDocumentTotals,
+  recalcLine,
+  loadParkedDocuments,
+  saveParkedDocuments,
+  formatMoney,
+  parseLocaleNumber,
+} from './state.js';
+import { KeyboardManager } from './keyboard.js';
+import { ModalManager } from './modals.js';
+
+const odoo = new OdooClient();
+const keyboard = new KeyboardManager();
+const modals = new ModalManager(keyboard, odoo);
+
+let doc = null;
+let parkedDocs = loadParkedDocuments();
+
+// Referencias DOM
+const dom = {
+  topCompany: document.getElementById('top-company'),
+  topFiscal: document.getElementById('top-fiscal'),
+  topStation: document.getElementById('top-station'),
+  btnConfigOdoo: document.getElementById('btn-config-odoo'),
+  connLabel: document.getElementById('conn-label'),
+  docTypeBadge: document.getElementById('doc-type-badge'),
+  docTypeTitle: document.getElementById('doc-type-title'),
+  docOdooModel: document.getElementById('doc-odoo-model'),
+  parkedIndicator: document.getElementById('parked-indicator'),
+  parkedCount: document.getElementById('parked-count'),
+  inpCustomerCode: document.getElementById('inp-customer-code'),
+  lblCustomerName: document.getElementById('lbl-customer-name'),
+  inpDocSerie: document.getElementById('inp-doc-serie'),
+  inpDocNumber: document.getElementById('inp-doc-number'),
+  inpDocDate: document.getElementById('inp-doc-date'),
+  inpDeliveryDate: document.getElementById('inp-delivery-date'),
+  wrapDeliveryDate: document.getElementById('wrap-delivery-date'),
+  lblCustomerVat: document.getElementById('lbl-customer-vat'),
+  lblCustomerAddr: document.getElementById('lbl-customer-addr'),
+  lblCustomerTariff: document.getElementById('lbl-customer-tariff'),
+  lblCustomerDto: document.getElementById('lbl-customer-dto'),
+  lblCustomerPayterm: document.getElementById('lbl-customer-payterm'),
+  lblCustomerBalance: document.getElementById('lbl-customer-balance'),
+  lblLineCount: document.getElementById('lbl-line-count'),
+  lblUnitCount: document.getElementById('lbl-unit-count'),
+  lblGrandTotal: document.getElementById('lbl-grand-total'),
+  lblNetBaseMini: document.getElementById('lbl-net-base-mini'),
+  lblVatMini: document.getElementById('lbl-vat-mini'),
+  lblProfitPill: document.getElementById('lbl-profit-pill'),
+  lblProfitMini: document.getElementById('lbl-profit-mini'),
+  lblMarginMini: document.getElementById('lbl-margin-mini'),
+  lblActiveProduct: document.getElementById('lbl-active-product'),
+  lblActiveProductMeta: document.getElementById('lbl-active-product-meta'),
+  linesTbody: document.getElementById('lines-tbody'),
+  costBar: document.getElementById('cost-override-bar'),
+  inpRealtimeCost: document.getElementById('inp-realtime-cost'),
+  lblCostOrig: document.getElementById('lbl-cost-orig'),
+  lblLineProfit: document.getElementById('lbl-line-profit'),
+  lblDocCost: document.getElementById('lbl-doc-cost'),
+  lblDocProfit: document.getElementById('lbl-doc-profit'),
+  lblDocMargin: document.getElementById('lbl-doc-margin'),
+  hkBtnCost: document.getElementById('hk-btn-cost'),
+  hkFinalizeLabel: document.getElementById('hk-finalize-label'),
+  sumGross: document.getElementById('sum-gross'),
+  sumGlobalDto: document.getElementById('sum-global-dto'),
+  sumEarlyDto: document.getElementById('sum-early-dto'),
+  sumBase: document.getElementById('sum-base'),
+  sumVat: document.getElementById('sum-vat'),
+  sumTotal: document.getElementById('sum-total'),
+  toastContainer: document.getElementById('toast-container'),
+  printArea: document.getElementById('print-area'),
+};
+
+function showToast(msg, type = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  dom.toastContainer.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+function updateConnectionBadge() {
+  keyboard.setHudEnabled(odoo.config.showKeystrokeHud !== false);
+  dom.topCompany.textContent = odoo.companyInfo.name;
+  dom.topFiscal.textContent = `EJERCICIO ${odoo.companyInfo.fiscalYear}`;
+  dom.topStation.textContent = `${odoo.companyInfo.station} · ${odoo.companyInfo.user}`;
+
+  if (odoo.isDemo()) {
+    dom.btnConfigOdoo.classList.remove('live');
+    dom.btnConfigOdoo.classList.add('demo');
+    dom.connLabel.textContent = 'MODO DEMO';
+  } else {
+    dom.btnConfigOdoo.classList.remove('demo');
+    dom.btnConfigOdoo.classList.add('live');
+    dom.connLabel.textContent = `ODOO: ${odoo.config.db}`;
+  }
+}
+
+function updateParkedBadge() {
+  if (parkedDocs.length > 0) {
+    dom.parkedIndicator.classList.remove('hidden');
+    dom.parkedCount.textContent = String(parkedDocs.length);
+  } else {
+    dom.parkedIndicator.classList.add('hidden');
+  }
+}
+
+async function initNewDocument(docType, openSelectorFirst = false) {
+  let chosenType = docType;
+  if (openSelectorFirst) {
+    const picked = await modals.openDocTypeSelector(doc?.type?.id || 'simplified');
+    if (!picked) {
+      if (doc) focusCurrentCell();
+      return;
+    }
+    chosenType = picked;
+  }
+
+  let defaultCustomer = null;
+  try {
+    const customers = await odoo.getCustomers();
+    if (chosenType.isTpv) {
+      defaultCustomer =
+        customers.find((c) => c.code === odoo.config.defaultCustomerCode) || customers[0] || null;
+    }
+  } catch (err) {
+    showToast(`Aviso cargando clientes: ${err.message}`, 'warn');
+  }
+
+  const nextNum = odoo.getNextDemoNumber(chosenType.id);
+  doc = createNewDocument(chosenType, nextNum, defaultCustomer);
+  renderAll();
+  requestAnimationFrame(() => {
+    dom.inpCustomerCode.focus();
+    dom.inpCustomerCode.select();
+  });
+}
+
+function renderAll() {
+  if (!doc) return;
+  renderHeader();
+  renderLines();
+  renderTotalsAndCostBar();
+  updateActiveProductBanner();
+  updateParkedBadge();
+}
+
+function renderHeader() {
+  dom.docTypeBadge.textContent = doc.type.label.toUpperCase();
+  dom.docTypeBadge.classList.toggle('tpv', doc.type.isTpv);
+  dom.docTypeTitle.textContent = doc.type.title;
+  dom.docOdooModel.textContent = `Odoo: ${doc.type.odooModel}`;
+  dom.hkFinalizeLabel.textContent = doc.type.isTpv ? 'Cobrar (TPV)' : 'Cerrar Doc';
+
+  dom.wrapDeliveryDate.classList.toggle('hidden', doc.type.isTpv);
+
+  dom.inpCustomerCode.value = doc.customer?.code || '';
+  dom.lblCustomerName.textContent = doc.customer?.name || 'Pulse F4 para elegir cliente...';
+  dom.inpDocSerie.value = doc.serie;
+  dom.inpDocNumber.value = odoo.isDemo() ? String(doc.number).padStart(4, '0') : 'AUTO';
+  dom.inpDocDate.value = doc.date;
+  dom.inpDeliveryDate.value = doc.deliveryDate;
+
+  if (doc.customer) {
+    dom.lblCustomerVat.textContent = doc.customer.vat || '—';
+    dom.lblCustomerAddr.textContent = `${doc.customer.address || ''} ${doc.customer.city || ''}`.trim() || '—';
+    dom.lblCustomerTariff.textContent = doc.customer.pricelistName || 'General';
+    dom.lblCustomerDto.textContent = `${formatMoney(doc.globalDiscount)}%`;
+    dom.lblCustomerPayterm.textContent = doc.paymentTerm || 'Contado';
+    dom.lblCustomerBalance.textContent = `${formatMoney(doc.customer.balance)} €`;
+  } else {
+    dom.lblCustomerVat.textContent = '—';
+    dom.lblCustomerAddr.textContent = '—';
+    dom.lblCustomerTariff.textContent = '—';
+    dom.lblCustomerDto.textContent = '0,00%';
+    dom.lblCustomerPayterm.textContent = '—';
+    dom.lblCustomerBalance.textContent = '0,00 €';
+  }
+}
+
+function renderLines() {
+  const showCostCols = doc.costModeEnabled;
+  document.querySelectorAll('.cost-col').forEach((th) => {
+    th.classList.toggle('hidden', !showCostCols);
+  });
+  dom.costBar.classList.toggle('hidden', !showCostCols);
+  dom.hkBtnCost.classList.toggle('active', showCostCols);
+
+  dom.linesTbody.innerHTML = doc.lines
+    .map((line, idx) => {
+      recalcLine(line);
+      const isActive = idx === doc.activeLineIndex;
+      const lineCostTotal = (Number(line.cost) || 0) * (Number(line.qty) || 0);
+      const lineProfit = line.subtotal - lineCostTotal;
+      const lineMarginPct = line.subtotal > 0 ? (lineProfit / line.subtotal) * 100 : 0;
+
+      return `
+        <tr class="${isActive ? 'active-row' : ''}" data-row="${idx}">
+          <td class="idx-cell">${idx + 1}</td>
+          <td>
+            <input type="text" class="cell-input" data-row="${idx}" data-field="code"
+              value="${escapeAttr(line.code)}" placeholder="${isActive ? 'F4 o código' : ''}" autocomplete="off" />
+          </td>
+          <td>
+            <input type="text" class="cell-input" data-row="${idx}" data-field="description"
+              value="${escapeAttr(line.description)}" tabindex="-1" autocomplete="off" />
+          </td>
+          <td>
+            <input type="text" class="cell-input num" data-row="${idx}" data-field="qty"
+              value="${line.code || line.productId ? formatMoney(line.qty) : ''}" autocomplete="off" />
+          </td>
+          <td class="cost-col ${showCostCols ? '' : 'hidden'}">
+            <input type="text" class="cell-input num ${line.costModified ? 'cell-cost-modified' : ''}" data-row="${idx}" data-field="cost"
+              value="${line.code || line.productId ? formatMoney(line.cost) : ''}" autocomplete="off" />
+          </td>
+          <td>
+            <input type="text" class="cell-input num" data-row="${idx}" data-field="price"
+              value="${line.code || line.productId ? formatMoney(line.price) : ''}" autocomplete="off" />
+          </td>
+          <td>
+            <input type="text" class="cell-input num" data-row="${idx}" data-field="discount"
+              value="${line.code || line.productId ? formatMoney(line.discount) : ''}" autocomplete="off" />
+          </td>
+          <td class="num cell-static">${line.code || line.productId ? `${line.taxRate}%` : ''}</td>
+          <td class="num cell-static cost-col ${showCostCols ? '' : 'hidden'} ${lineProfit >= 0 ? 'margin-pos' : 'margin-neg'}">
+            ${line.code || line.productId ? `${formatMoney(lineProfit)}€ (${lineMarginPct.toFixed(0)}%)` : ''}
+          </td>
+          <td class="num cell-static">${line.code || line.productId ? formatMoney(line.subtotal) : ''}</td>
+          <td style="text-align:center">
+            ${line.code || line.productId ? `<button type="button" class="row-del-btn" data-del="${idx}" tabindex="-1" title="Borrar línea (Ctrl+Supr)">✕</button>` : ''}
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  bindLineEvents();
+}
+
+function escapeAttr(val) {
+  return String(val ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function bindLineEvents() {
+  dom.linesTbody.querySelectorAll('.cell-input').forEach((inp) => {
+    const row = Number(inp.dataset.row);
+    const field = inp.dataset.field;
+
+    inp.addEventListener('focus', () => {
+      if (doc.activeLineIndex !== row) {
+        doc.activeLineIndex = row;
+        highlightActiveRowOnly();
+      }
+      doc.activeField = field;
+      updateActiveProductBanner();
+      syncRealtimeCostBar();
+      inp.select();
+    });
+
+    inp.addEventListener('input', () => {
+      const line = doc.lines[row];
+      if (!line) return;
+      if (field === 'code') line.code = inp.value;
+      else if (field === 'description') line.description = inp.value;
+      else if (field === 'qty') line.qty = parseLocaleNumber(inp.value);
+      else if (field === 'price') line.price = parseLocaleNumber(inp.value);
+      else if (field === 'discount') line.discount = parseLocaleNumber(inp.value);
+      else if (field === 'cost') {
+        line.cost = parseLocaleNumber(inp.value);
+        line.costModified = true;
+      }
+      recalcLine(line);
+      updateRowCalculatedCells(row);
+      renderTotalsAndCostBar();
+    });
+
+    inp.addEventListener('keydown', (e) => handleCellKeyDown(e, row, field, inp));
+  });
+
+  dom.linesTbody.querySelectorAll('.row-del-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      deleteLine(Number(btn.dataset.del));
+    });
+  });
+}
+
+function highlightActiveRowOnly() {
+  dom.linesTbody.querySelectorAll('tr').forEach((tr) => {
+    tr.classList.toggle('active-row', Number(tr.dataset.row) === doc.activeLineIndex);
+  });
+}
+
+function updateRowCalculatedCells(row) {
+  const tr = dom.linesTbody.querySelector(`tr[data-row="${row}"]`);
+  const line = doc.lines[row];
+  if (!tr || !line) return;
+  const cells = tr.querySelectorAll('td');
+  const lineCostTotal = (Number(line.cost) || 0) * (Number(line.qty) || 0);
+  const lineProfit = line.subtotal - lineCostTotal;
+  const lineMarginPct = line.subtotal > 0 ? (lineProfit / line.subtotal) * 100 : 0;
+
+  if (cells[8]) {
+    cells[8].textContent = line.code || line.productId ? `${formatMoney(lineProfit)}€ (${lineMarginPct.toFixed(0)}%)` : '';
+    cells[8].className = `num cell-static cost-col ${doc.costModeEnabled ? '' : 'hidden'} ${lineProfit >= 0 ? 'margin-pos' : 'margin-neg'}`;
+  }
+  if (cells[9]) {
+    cells[9].textContent = line.code || line.productId ? formatMoney(line.subtotal) : '';
+  }
+}
+
+function renderTotalsAndCostBar() {
+  const t = calculateDocumentTotals(doc);
+  dom.lblLineCount.textContent = String(t.lineCount);
+  dom.lblUnitCount.textContent = formatMoney(t.totalUnits);
+  dom.lblGrandTotal.textContent = formatMoney(t.grandTotal);
+  dom.lblNetBaseMini.textContent = `${formatMoney(t.netBase)} €`;
+  dom.lblVatMini.textContent = `${formatMoney(t.totalVat)} €`;
+
+  dom.sumGross.textContent = `${formatMoney(t.grossBase)} €`;
+  dom.sumGlobalDto.textContent = t.globalDtoAmt > 0 ? `-${formatMoney(t.globalDtoAmt)} €` : '0,00 €';
+  dom.sumEarlyDto.textContent = t.earlyPayAmt > 0 ? `-${formatMoney(t.earlyPayAmt)} €` : '0,00 €';
+  dom.sumBase.textContent = `${formatMoney(t.netBase)} €`;
+  dom.sumVat.textContent = `${formatMoney(t.totalVat)} €`;
+  dom.sumTotal.textContent = `${formatMoney(t.grandTotal)} €`;
+
+  const hasCostInfo = doc.costModeEnabled || doc.lines.some((l) => l.costModified);
+  dom.lblProfitPill.classList.toggle('hidden', !hasCostInfo || t.lineCount === 0);
+  dom.lblProfitMini.textContent = `${formatMoney(t.totalProfit)} €`;
+  dom.lblMarginMini.textContent = `${t.marginPct.toFixed(1)}%`;
+
+  dom.lblDocCost.textContent = `${formatMoney(t.totalCost)} €`;
+  dom.lblDocProfit.textContent = `${formatMoney(t.totalProfit)} €`;
+  dom.lblDocMargin.textContent = `${t.marginPct.toFixed(1)}%`;
+
+  syncRealtimeCostBar();
+}
+
+function syncRealtimeCostBar() {
+  const line = doc.lines[doc.activeLineIndex];
+  if (!line || (!line.productId && !line.code)) {
+    if (document.activeElement !== dom.inpRealtimeCost) dom.inpRealtimeCost.value = '';
+    dom.lblCostOrig.textContent = '0,00 €';
+    dom.lblLineProfit.textContent = '0,00 €';
+    return;
+  }
+  if (document.activeElement !== dom.inpRealtimeCost) {
+    dom.inpRealtimeCost.value = formatMoney(line.cost);
+  }
+  dom.lblCostOrig.textContent = `${formatMoney(line.originalCost)} €`;
+  const lineProfit = line.subtotal - (Number(line.cost) || 0) * (Number(line.qty) || 0);
+  dom.lblLineProfit.textContent = `${formatMoney(lineProfit)} €`;
+}
+
+function updateActiveProductBanner() {
+  const line = doc.lines[doc.activeLineIndex];
+  if (!line || (!line.productId && !line.description)) {
+    dom.lblActiveProduct.innerHTML =
+      'Pulse <kbd>F4</kbd> en CÓDIGO para buscar artículos o escriba el código y pulse <kbd>Intro</kbd>';
+    dom.lblActiveProductMeta.innerHTML = '';
+    return;
+  }
+  dom.lblActiveProduct.textContent = line.description;
+  const stockBadge =
+    line.stock !== null && line.stock !== undefined
+      ? `<span class="stock-chip ${line.stock > 0 ? 'ok' : 'zero'}">Stock: ${formatMoney(line.stock)}</span>`
+      : '';
+  dom.lblActiveProductMeta.innerHTML = `
+    ${stockBadge}
+    <span>Coste: <strong>${formatMoney(line.cost)} €</strong></span>
+    <span><kbd>Ctrl+H</kbd> Hist. Cliente</span>
+    <span><kbd>Ctrl+F5</kbd> Modificar Coste</span>
+  `;
+}
+
+function focusCell(row, field) {
+  if (row < 0 || row >= doc.lines.length) return;
+  doc.activeLineIndex = row;
+  doc.activeField = field;
+  const inp = dom.linesTbody.querySelector(`input[data-row="${row}"][data-field="${field}"]`);
+  if (inp) {
+    inp.focus();
+    inp.select();
+  }
+}
+
+function focusCurrentCell() {
+  focusCell(doc.activeLineIndex, doc.activeField || 'code');
+}
+
+function getPriceForCustomer(product, customer) {
+  if (!customer || !product.tariffs || product.tariffs.length === 0) return product.price;
+  const match = product.tariffs.find((t) => t.id === customer.pricelistId);
+  return match ? match.price : product.price;
+}
+
+function applyProductToLine(row, product) {
+  const line = doc.lines[row];
+  line.productId = product.id;
+  line.code = product.code;
+  line.description = product.name;
+  line.qty = line.qty > 0 ? line.qty : 1;
+  line.price = getPriceForCustomer(product, doc.customer);
+  line.discount = 0;
+  line.taxRate = product.taxRate ?? 21;
+  line.cost = Number(product.cost || 0);
+  line.originalCost = Number(product.cost || 0);
+  line.costModified = false;
+  line.stock = product.stock;
+  recalcLine(line);
+
+  renderLines();
+  renderTotalsAndCostBar();
+  updateActiveProductBanner();
+  focusCell(row, 'qty');
+}
+
+async function lookupAndSelectProduct(row, initialQuery = '') {
+  const product = await modals.openProductLookup(initialQuery);
+  if (product) {
+    applyProductToLine(row, product);
+  } else {
+    focusCell(row, 'code');
+  }
+}
+
+async function handleCellKeyDown(e, row, field, inp) {
+  const line = doc.lines[row];
+
+  // Navegación entre filas con ↑ y ↓
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (row < doc.lines.length - 1) focusCell(row + 1, field);
+    return;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (row > 0) focusCell(row - 1, field);
+    return;
+  }
+
+  // Flujo 100% Intro
+  if (e.key === 'Enter') {
+    e.preventDefault();
+
+    if (field === 'code') {
+      const codeText = inp.value.trim();
+      if (!codeText) {
+        await lookupAndSelectProduct(row, '');
+        return;
+      }
+      // Buscar coincidencia exacta por código o código de barras
+      const products = await odoo.getProducts();
+      const exact = products.find(
+        (p) =>
+          p.code.toLowerCase() === codeText.toLowerCase() ||
+          (p.barcode && p.barcode.toLowerCase() === codeText.toLowerCase())
+      );
+      if (exact) {
+        applyProductToLine(row, exact);
+      } else {
+        await lookupAndSelectProduct(row, codeText);
+      }
+      return;
+    }
+
+    if (field === 'qty') {
+      line.qty = parseLocaleNumber(inp.value) || 1;
+      inp.value = formatMoney(line.qty);
+      recalcLine(line);
+      updateRowCalculatedCells(row);
+      renderTotalsAndCostBar();
+
+      // Alerta de stock si no hay suficiente
+      if (line.stock !== null && line.stock !== undefined && line.qty > line.stock) {
+        await modals.openStockAlert(line.description, line.stock, line.qty);
+      }
+
+      // Si Ctrl+F5 (Modo Coste en tiempo real) está activo, paramos en el campo COSTE abajo!
+      if (doc.costModeEnabled) {
+        syncRealtimeCostBar();
+        dom.inpRealtimeCost.focus();
+        dom.inpRealtimeCost.select();
+      } else {
+        focusCell(row, 'price');
+      }
+      return;
+    }
+
+    if (field === 'cost') {
+      line.cost = parseLocaleNumber(inp.value);
+      line.costModified = true;
+      inp.value = formatMoney(line.cost);
+      updateRowCalculatedCells(row);
+      renderTotalsAndCostBar();
+      focusCell(row, 'price');
+      return;
+    }
+
+    if (field === 'price') {
+      line.price = parseLocaleNumber(inp.value);
+      inp.value = formatMoney(line.price);
+      recalcLine(line);
+      updateRowCalculatedCells(row);
+      renderTotalsAndCostBar();
+      focusCell(row, 'discount');
+      return;
+    }
+
+    if (field === 'discount') {
+      line.discount = parseLocaleNumber(inp.value);
+      inp.value = formatMoney(line.discount);
+      recalcLine(line);
+      updateRowCalculatedCells(row);
+      renderTotalsAndCostBar();
+
+      // Si estamos en la última línea y tiene artículo, añadimos nueva línea vacía automáticamente
+      if (row === doc.lines.length - 1 && (line.productId || line.code)) {
+        doc.lines.push(createEmptyLine());
+        doc.activeLineIndex = doc.lines.length - 1;
+        renderLines();
+        renderTotalsAndCostBar();
+        focusCell(doc.activeLineIndex, 'code');
+      } else if (row < doc.lines.length - 1) {
+        focusCell(row + 1, 'code');
+      }
+      return;
+    }
+  }
+}
+
+function deleteLine(idx) {
+  if (doc.lines.length === 1) {
+    doc.lines[0] = createEmptyLine();
+    doc.activeLineIndex = 0;
+  } else {
+    doc.lines.splice(idx, 1);
+    doc.activeLineIndex = Math.min(idx, doc.lines.length - 1);
+  }
+  renderLines();
+  renderTotalsAndCostBar();
+  updateActiveProductBanner();
+  focusCell(doc.activeLineIndex, 'code');
+}
+
+// SELECCIÓN DE CLIENTE (F4 en Cliente o F3 desde cualquier sitio)
+async function selectCustomerFlow(initialQuery = '') {
+  const chosen = await modals.openCustomerLookup(initialQuery);
+  if (!chosen) {
+    dom.inpCustomerCode.focus();
+    return;
+  }
+  const accepted = await modals.openCustomerStatus(chosen);
+  if (!accepted) {
+    dom.inpCustomerCode.focus();
+    return;
+  }
+  applyCustomerToDoc(chosen);
+  // Al aceptar el cliente en TPV vamos directo a Código; en documento comercial a Serie/Fecha
+  if (doc.type.isTpv) {
+    focusCell(doc.activeLineIndex, 'code');
+  } else {
+    dom.inpDocSerie.focus();
+    dom.inpDocSerie.select();
+  }
+}
+
+function applyCustomerToDoc(customer) {
+  doc.customer = { ...customer };
+  doc.globalDiscount = customer.discount || 0;
+  doc.earlyPayDiscount = customer.earlyPayDiscount || 0;
+  doc.paymentTerm = customer.paymentTerm || 'Contado';
+  doc.shippingAddress = `${customer.address || ''}, ${customer.zip || ''} ${customer.city || ''}`.trim();
+  renderHeader();
+  renderTotalsAndCostBar();
+}
+
+// HISTÓRICO DE VENTAS CLIENTE + ARTÍCULO (Ctrl + H)
+async function openClientArticleHistoryFlow() {
+  const line = doc.lines[doc.activeLineIndex];
+  if (!doc.customer) {
+    showToast('Primero selecciona un cliente (F3 / F4).', 'warn');
+    return;
+  }
+  if (!line || !line.productId) {
+    showToast('Sitúate sobre una línea con artículo para consultar su histórico (Ctrl+H).', 'warn');
+    return;
+  }
+  const pickedHist = await modals.openProductSalesHistory(
+    { id: line.productId, code: line.code, name: line.description },
+    doc.customer
+  );
+  if (pickedHist) {
+    line.price = pickedHist.price;
+    line.discount = pickedHist.discount;
+    recalcLine(line);
+    renderLines();
+    renderTotalsAndCostBar();
+    showToast(`Aplicado precio histórico: ${formatMoney(pickedHist.price)} € (Dto ${pickedHist.discount}%)`, 'success');
+  }
+  focusCurrentCell();
+}
+
+// ACTIVAR / DESACTIVAR MODO COSTE EN TIEMPO REAL (Ctrl + F5)
+function toggleCostMode() {
+  doc.costModeEnabled = !doc.costModeEnabled;
+  renderLines();
+  renderTotalsAndCostBar();
+  showToast(
+    doc.costModeEnabled
+      ? 'Modo COSTE en tiempo real ACTIVADO (Ctrl+F5): al introducir cantidad se detendrá en Coste.'
+      : 'Modo COSTE en tiempo real desactivado.',
+    doc.costModeEnabled ? 'success' : 'info'
+  );
+  if (doc.costModeEnabled && doc.lines[doc.activeLineIndex]?.productId) {
+    dom.inpRealtimeCost.focus();
+    dom.inpRealtimeCost.select();
+  } else {
+    focusCurrentCell();
+  }
+}
+
+// CERRAR / COBRAR DOCUMENTO (F10)
+async function finalizeDocumentFlow() {
+  const validLines = doc.lines.filter((l) => l.productId || l.code);
+  if (!doc.customer) {
+    showToast('Debes seleccionar un cliente antes de cerrar el documento.', 'warn');
+    dom.inpCustomerCode.focus();
+    return;
+  }
+  if (validLines.length === 0) {
+    showToast('Añade al menos un artículo antes de cerrar el documento (F10).', 'warn');
+    focusCell(0, 'code');
+    return;
+  }
+
+  let paymentInfo = null;
+
+  if (doc.type.isTpv) {
+    // Flujo TPV / Factura Simplificada: directo a Método de Cobro
+    const totals = calculateDocumentTotals(doc);
+    paymentInfo = await modals.openPaymentModal(totals.grandTotal, { isDeposit: false });
+    if (!paymentInfo) {
+      focusCurrentCell();
+      return;
+    }
+  } else {
+    // Flujo Comercial (Factura / Albarán / Pedido / Proforma / Presupuesto):
+    // 1. Datos del documento (F10 confirma)
+    const docData = await modals.openDocDataModal(doc);
+    if (!docData) {
+      focusCurrentCell();
+      return;
+    }
+    Object.assign(doc, docData);
+    renderHeader();
+    renderTotalsAndCostBar();
+
+    // 2. Entrega a cuenta opcional (Esc omite)
+    if (doc.type.id === 'invoice' || doc.type.id === 'delivery' || doc.type.id === 'order') {
+      const totals = calculateDocumentTotals(doc);
+      const deposit = await modals.openPaymentModal(totals.grandTotal, { isDeposit: true });
+      if (deposit && !deposit.skipped && deposit.delivered > 0) {
+        paymentInfo = deposit;
+      } else {
+        showToast('No se registró entrega a cuenta.', 'info');
+      }
+    }
+  }
+
+  // 3. Guardar en Odoo (o Demo)
+  const finalTotals = calculateDocumentTotals(doc);
+  try {
+    showToast(odoo.isDemo() ? 'Guardando documento...' : 'Enviando documento a Odoo...', 'info');
+    const saved = await odoo.saveDocument(doc, finalTotals, paymentInfo);
+    showToast(`Documento ${saved.ref} guardado correctamente.`, 'success');
+
+    // 4. Diálogo de impresión
+    const printChoice = await modals.openPrintModal(saved, doc.type.isTpv);
+    if (printChoice?.print) {
+      printDocument(saved.record, printChoice.format, printChoice.unvalued);
+    }
+
+    // 5. Preparar siguiente documento (en TPV nuevo ticket directo; en comercial volver al selector o nuevo del mismo tipo)
+    if (doc.type.isTpv) {
+      await initNewDocument(doc.type, false);
+    } else {
+      await initNewDocument(doc.type, true);
+    }
+  } catch (err) {
+    showToast(`Error guardando en Odoo: ${err.message}`, 'error');
+    focusCurrentCell();
+  }
+}
+
+// IMPRESIÓN LIMPIA (Ticket 80mm o A4)
+function printDocument(record, format = 'a4', unvalued = false) {
+  const c = odoo.companyInfo;
+  const isTicket = format === 'ticket';
+  const lines = record.lines || [];
+  const t = record.totals || calculateDocumentTotals(doc);
+
+  if (isTicket) {
+    dom.printArea.innerHTML = `
+      <div class="print-ticket">
+        <div style="text-align:center;border-bottom:1px dashed #000;padding-bottom:6px;margin-bottom:6px">
+          <div style="font-size:14px;font-weight:800">${c.name}</div>
+          <div>CIF: ${c.vat}</div>
+          <div>${c.address} · ${c.city}</div>
+          <div style="margin-top:4px;font-weight:700">${record.typeLabel || doc.type.label} ${record.ref}</div>
+          <div>Fecha: ${record.date} · Cliente: ${record.customer?.name || ''}</div>
+        </div>
+        <table class="print-table">
+          <thead><tr><th>ARTÍCULO</th><th class="num">UD</th><th class="num">IMP</th></tr></thead>
+          <tbody>
+            ${lines
+              .map(
+                (l) => `
+              <tr>
+                <td>${l.description}</td>
+                <td class="num">${formatMoney(l.qty)}</td>
+                <td class="num">${unvalued ? '-' : formatMoney(l.subtotal)}</td>
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+        ${
+          unvalued
+            ? ''
+            : `
+        <div style="border-top:1px dashed #000;padding-top:6px;text-align:right">
+          <div>Base Imponible: ${formatMoney(t.netBase)} €</div>
+          <div>IVA: ${formatMoney(t.totalVat)} €</div>
+          <div style="font-size:15px;font-weight:800;margin-top:4px">TOTAL: ${formatMoney(t.grandTotal)} €</div>
+          ${
+            record.paymentInfo
+              ? `<div style="margin-top:4px">Pago: ${record.paymentInfo.method?.name || ''} · Entregado: ${formatMoney(record.paymentInfo.delivered)} € · Cambio: ${formatMoney(record.paymentInfo.change)} €</div>`
+              : ''
+          }
+        </div>`
+        }
+        <div style="text-align:center;margin-top:10px;font-size:10px">Gracias por su compra · Odoo FastERP</div>
+      </div>
+    `;
+  } else {
+    dom.printArea.innerHTML = `
+      <div class="print-a4">
+        <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0a1f36;padding-bottom:10px;margin-bottom:14px">
+          <div>
+            <div style="font-size:18px;font-weight:800;color:#0a1f36">${c.name}</div>
+            <div>CIF: ${c.vat}</div>
+            <div>${c.address} · ${c.city} · Tel: ${c.phone}</div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:16px;font-weight:800">${record.typeLabel || doc.type.title}</div>
+            <div><strong>Número:</strong> ${record.ref}</div>
+            <div><strong>Fecha:</strong> ${record.date}</div>
+          </div>
+        </div>
+        <div style="background:#f1f5f9;padding:8px 10px;border-radius:4px;margin-bottom:14px">
+          <div><strong>Cliente:</strong> ${record.customer?.code || ''} — ${record.customer?.name || ''}</div>
+          <div><strong>CIF:</strong> ${record.customer?.vat || ''} · <strong>Dirección:</strong> ${record.shippingAddress || record.customer?.address || ''}</div>
+          ${record.notes ? `<div><strong>Observaciones:</strong> ${record.notes}</div>` : ''}
+        </div>
+        <table class="print-table">
+          <thead>
+            <tr>
+              <th>CÓDIGO</th>
+              <th>DESCRIPCIÓN</th>
+              <th class="num">CANT.</th>
+              ${unvalued ? '' : '<th class="num">PRECIO €</th><th class="num">DTO.%</th><th class="num">IMPORTE €</th>'}
+            </tr>
+          </thead>
+          <tbody>
+            ${lines
+              .map(
+                (l) => `
+              <tr>
+                <td>${l.code}</td>
+                <td>${l.description}</td>
+                <td class="num">${formatMoney(l.qty)}</td>
+                ${
+                  unvalued
+                    ? ''
+                    : `<td class="num">${formatMoney(l.price)}</td><td class="num">${formatMoney(l.discount)}%</td><td class="num">${formatMoney(l.subtotal)}</td>`
+                }
+              </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+        ${
+          unvalued
+            ? '<div style="margin-top:14px;font-style:italic">Documento sin valorar.</div>'
+            : `
+        <div style="margin-top:14px;display:flex;justify-content:flex-end">
+          <table style="width:260px;border-collapse:collapse">
+            <tr><td>Base Imponible:</td><td class="num"><strong>${formatMoney(t.netBase)} €</strong></td></tr>
+            <tr><td>IVA:</td><td class="num">${formatMoney(t.totalVat)} €</td></tr>
+            <tr style="border-top:2px solid #0a1f36;font-size:15px"><td><strong>TOTAL:</strong></td><td class="num"><strong>${formatMoney(t.grandTotal)} €</strong></td></tr>
+          </table>
+        </div>`
+        }
+      </div>
+    `;
+  }
+  window.print();
+}
+
+// APARCAR / RECUPERAR (F11)
+async function parkedDocsFlow() {
+  const validLines = doc.lines.filter((l) => l.productId || l.code);
+  const res = await modals.openParkedModal(parkedDocs, validLines.length > 0);
+  if (!res) {
+    focusCurrentCell();
+    return;
+  }
+  if (res.action === 'park') {
+    const totals = calculateDocumentTotals(doc);
+    parkedDocs.unshift({ ...JSON.parse(JSON.stringify(doc)), savedTotal: totals.grandTotal });
+    saveParkedDocuments(parkedDocs);
+    showToast('Documento aparcado correctamente (F11 para recuperar).', 'success');
+    await initNewDocument(doc.type, false);
+  } else if (res.action === 'recall') {
+    const [recalled] = parkedDocs.splice(res.idx, 1);
+    saveParkedDocuments(parkedDocs);
+    doc = recalled;
+    renderAll();
+    showToast('Documento recuperado.', 'success');
+    focusCurrentCell();
+  }
+}
+
+// CONFIGURACIÓN ODOO 19 (F12)
+async function configOdooFlow() {
+  const next = await modals.openOdooConfigModal();
+  if (next) {
+    updateConnectionBadge();
+    if (next.mode === 'odoo') {
+      try {
+        showToast(`Conectando con Odoo 19 (${next.odooUrl} / ${next.db})...`, 'info');
+        const info = await odoo.authenticate();
+        updateConnectionBadge();
+        await initNewDocument(doc.type, false);
+        showToast(`✔ Conectado a ${info.version} (${odoo.companyInfo.name}).`, 'success');
+        if (info.verifactu?.installed) {
+          showToast(`Aviso: módulo VeriFactu detectado (${info.verifactu.modules.join(', ')}).`, 'warn');
+        }
+        return;
+      } catch (err) {
+        showToast(`Error autenticando en Odoo 19: ${err.message}`, 'error');
+      }
+    } else {
+      await initNewDocument(doc.type, false);
+      showToast('Modo Demo Local activado.', 'info');
+      return;
+    }
+  }
+  focusCurrentCell();
+}
+
+// EVENTOS DE CABECERA (Intro avanza campo a campo)
+dom.inpCustomerCode.addEventListener('keydown', async (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const val = dom.inpCustomerCode.value.trim();
+    if (!val) {
+      await selectCustomerFlow('');
+      return;
+    }
+    const customers = await odoo.getCustomers();
+    const exact = customers.find((c) => c.code.toLowerCase() === val.toLowerCase());
+    if (exact) {
+      applyCustomerToDoc(exact);
+      if (doc.type.isTpv) focusCell(doc.activeLineIndex, 'code');
+      else {
+        dom.inpDocSerie.focus();
+        dom.inpDocSerie.select();
+      }
+    } else {
+      await selectCustomerFlow(val);
+    }
+  }
+});
+
+dom.inpDocSerie.addEventListener('input', () => {
+  doc.serie = dom.inpDocSerie.value;
+});
+dom.inpDocSerie.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    dom.inpDocDate.focus();
+  }
+});
+
+dom.inpDocDate.addEventListener('change', () => {
+  doc.date = dom.inpDocDate.value;
+});
+dom.inpDocDate.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (doc.type.isTpv) focusCell(doc.activeLineIndex, 'code');
+    else dom.inpDeliveryDate.focus();
+  }
+});
+
+dom.inpDeliveryDate.addEventListener('change', () => {
+  doc.deliveryDate = dom.inpDeliveryDate.value;
+});
+dom.inpDeliveryDate.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    focusCell(doc.activeLineIndex, 'code');
+  }
+});
+
+// CAMPO COSTE EN TIEMPO REAL (Ctrl+F5)
+dom.inpRealtimeCost.addEventListener('input', () => {
+  const line = doc.lines[doc.activeLineIndex];
+  if (!line) return;
+  line.cost = parseLocaleNumber(dom.inpRealtimeCost.value);
+  line.costModified = true;
+  const rowCostInp = dom.linesTbody.querySelector(
+    `input[data-row="${doc.activeLineIndex}"][data-field="cost"]`
+  );
+  if (rowCostInp) {
+    rowCostInp.value = formatMoney(line.cost);
+    rowCostInp.classList.add('cell-cost-modified');
+  }
+  updateRowCalculatedCells(doc.activeLineIndex);
+  renderTotalsAndCostBar();
+});
+
+dom.inpRealtimeCost.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const line = doc.lines[doc.activeLineIndex];
+    if (line) {
+      line.cost = parseLocaleNumber(dom.inpRealtimeCost.value);
+      line.costModified = true;
+      dom.inpRealtimeCost.value = formatMoney(line.cost);
+      updateRowCalculatedCells(doc.activeLineIndex);
+      renderTotalsAndCostBar();
+    }
+    focusCell(doc.activeLineIndex, 'price');
+  }
+});
+
+// ATAJOS GLOBALES DE TECLADO (sin modal abierto)
+keyboard.setGlobalHandler(async (e) => {
+  if (e.key === 'F1') {
+    modals.openHelpModal();
+    return;
+  }
+  if (e.key === 'F2') {
+    const picked = await modals.openSearchDocsModal();
+    if (picked) {
+      printDocument(picked, picked.typeId === 'simplified' ? 'ticket' : 'a4', false);
+    }
+    focusCurrentCell();
+    return;
+  }
+  if (e.key === 'F3') {
+    await selectCustomerFlow('');
+    return;
+  }
+  if (e.key === 'F4') {
+    if (document.activeElement?.classList?.contains('cell-input')) {
+      const q = document.activeElement.dataset.field === 'code' ? document.activeElement.value.trim() : '';
+      await lookupAndSelectProduct(doc.activeLineIndex, q);
+    } else {
+      const q = document.activeElement === dom.inpCustomerCode ? dom.inpCustomerCode.value.trim() : '';
+      await selectCustomerFlow(q);
+    }
+    return;
+  }
+  if (e.ctrlKey && e.key === 'F5') {
+    toggleCostMode();
+    return;
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'h') {
+    await openClientArticleHistoryFlow();
+    return;
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'n') {
+    await initNewDocument(doc.type, true);
+    return;
+  }
+  if (e.key === 'F7') {
+    const val = await modals.openQuickInputModal({
+      title: 'Descuento Comercial Global (%) — F7',
+      label: 'Porcentaje de descuento aplicado a todo el documento:',
+      value: formatMoney(doc.globalDiscount),
+    });
+    if (val !== null) {
+      doc.globalDiscount = parseLocaleNumber(val);
+      renderHeader();
+      renderTotalsAndCostBar();
+    }
+    focusCurrentCell();
+    return;
+  }
+  if (e.key === 'F8') {
+    const val = await modals.openQuickInputModal({
+      title: 'Observaciones del Documento — F8',
+      label: 'Texto de observaciones / notas internas:',
+      value: doc.notes,
+      multiline: true,
+    });
+    if (val !== null) {
+      doc.notes = val.trim();
+      showToast('Observaciones actualizadas.', 'info');
+    }
+    focusCurrentCell();
+    return;
+  }
+  if (e.key === 'F10') {
+    await finalizeDocumentFlow();
+    return;
+  }
+  if (e.key === 'F11') {
+    await parkedDocsFlow();
+    return;
+  }
+  if (e.key === 'F12') {
+    await configOdooFlow();
+    return;
+  }
+  if (e.ctrlKey && e.key === 'Delete') {
+    e.preventDefault();
+    deleteLine(doc.activeLineIndex);
+    return;
+  }
+  if (e.key === 'Escape') {
+    const hasLines = doc.lines.some((l) => l.productId || l.code);
+    if (!hasLines) {
+      await initNewDocument(doc.type, true);
+    } else {
+      focusCell(doc.activeLineIndex, 'code');
+    }
+  }
+});
+
+// BOTONES SUPERIORES Y BARRA INFERIOR (para quien también quiera hacer clic)
+document.getElementById('btn-config-odoo').addEventListener('click', configOdooFlow);
+document.getElementById('btn-change-doc').addEventListener('click', () => initNewDocument(doc.type, true));
+document.getElementById('btn-help').addEventListener('click', () => modals.openHelpModal());
+document.getElementById('btn-lookup-customer').addEventListener('click', () => selectCustomerFlow(''));
+document.getElementById('parked-indicator').addEventListener('click', parkedDocsFlow);
+
+document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
+  const btn = e.target.closest('.hk-btn');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === 'search-docs') {
+    const picked = await modals.openSearchDocsModal();
+    if (picked) printDocument(picked, picked.typeId === 'simplified' ? 'ticket' : 'a4', false);
+  } else if (action === 'lookup-customer') {
+    await selectCustomerFlow('');
+  } else if (action === 'context-f4') {
+    if (document.activeElement === dom.inpCustomerCode) await selectCustomerFlow('');
+    else await lookupAndSelectProduct(doc.activeLineIndex, '');
+  } else if (action === 'toggle-cost') {
+    toggleCostMode();
+  } else if (action === 'client-product-history') {
+    await openClientArticleHistoryFlow();
+  } else if (action === 'global-discount') {
+    const val = await modals.openQuickInputModal({
+      title: 'Descuento Comercial Global (%) — F7',
+      label: 'Porcentaje de descuento:',
+      value: formatMoney(doc.globalDiscount),
+    });
+    if (val !== null) {
+      doc.globalDiscount = parseLocaleNumber(val);
+      renderHeader();
+      renderTotalsAndCostBar();
+    }
+  } else if (action === 'doc-notes') {
+    const val = await modals.openQuickInputModal({
+      title: 'Observaciones del Documento — F8',
+      label: 'Observaciones:',
+      value: doc.notes,
+      multiline: true,
+    });
+    if (val !== null) doc.notes = val.trim();
+  } else if (action === 'park-doc') {
+    await parkedDocsFlow();
+  } else if (action === 'delete-line') {
+    deleteLine(doc.activeLineIndex);
+  } else if (action === 'finalize-doc') {
+    await finalizeDocumentFlow();
+  }
+});
+
+// ARRANQUE INICIAL
+async function bootstrap() {
+  updateConnectionBadge();
+  if (!odoo.isDemo()) {
+    odoo.authenticate().then(() => updateConnectionBadge()).catch(() => {});
+  }
+  // Inicializamos en segundo plano con Fra. S. y mostramos el selector "Elija un documento"
+  await initNewDocument(DOC_TYPES[1], false);
+  const picked = await modals.openDocTypeSelector('invoice');
+  if (picked) {
+    await initNewDocument(picked, false);
+  }
+}
+
+bootstrap();

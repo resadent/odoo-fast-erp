@@ -1,0 +1,1272 @@
+// Capa de conexión transparente: Odoo 19 (JSON-RPC + API JSON-2 nativa) + Modo Demo local
+import {
+  DEMO_CUSTOMERS,
+  DEMO_PRODUCTS,
+  DEMO_SALES_HISTORY,
+  DEMO_PURCHASE_HISTORY,
+  DEMO_PAYMENT_METHODS,
+  DEMO_COMPANY,
+  DOC_TYPES,
+} from './demo-data.js';
+
+const STORAGE_CONFIG_KEY = 'odoo_fasterp_config_v2';
+const STORAGE_DOCS_KEY = 'odoo_fasterp_demo_docs_v1';
+const STORAGE_SEQ_KEY = 'odoo_fasterp_demo_seq_v1';
+
+export class OdooClient {
+  constructor() {
+    this.config = this.loadConfig();
+    this.uid = null;
+    this.serverVersion = null;
+    this.verifactuStatus = { checked: false, installed: false, modules: [] };
+    this.modelFieldsCache = new Map();
+    this.cachedCustomers = null;
+    this.cachedProducts = null;
+    this.cachedPricelists = [];
+    this.cachedPaymentMethods = null;
+    this.cachedSaleJournals = [];
+    this.cachedTaxes = new Map();
+    this.customerStatusCache = new Map();
+    this._stockHydrating = false;
+    this._preloadPromise = null;
+    this._customersPromise = null;
+    this._productsPromise = null;
+    this.companyInfo = { ...DEMO_COMPANY };
+    this.demoSalesHistory = [...DEMO_SALES_HISTORY];
+  }
+
+  loadConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    // Configuración por defecto para conectar con un servidor Odoo local o en red
+    return {
+      mode: 'demo', // 'demo' | 'odoo'
+      protocol: 'jsonrpc', // 'jsonrpc' (Usuario + Contraseña o API Key) | 'json2' (Odoo 19 Bearer API Key)
+      odooUrl: 'http://localhost:8069',
+      db: 'odoo-db',
+      username: 'admin',
+      apiKey: '',
+      useProxy: true,
+      disableVerifactu: true, // Sin VeriFactu hasta 2028
+      defaultCustomerCode: '000001',
+      showKeystrokeHud: true,
+    };
+  }
+
+  saveConfig(newConfig) {
+    this.config = { ...this.config, ...newConfig };
+    this.uid = null;
+    this.serverVersion = null;
+    this.verifactuStatus = { checked: false, installed: false, modules: [] };
+    this.modelFieldsCache.clear();
+    this.cachedCustomers = null;
+    this.cachedProducts = null;
+    this.cachedPricelists = [];
+    this.cachedPaymentMethods = null;
+    this.cachedSaleJournals = [];
+    this.customerStatusCache.clear();
+    this._preloadPromise = null;
+    this._customersPromise = null;
+    this._productsPromise = null;
+    try {
+      localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(this.config));
+    } catch {}
+  }
+
+  isDemo() {
+    return this.config.mode !== 'odoo';
+  }
+
+  isTauri() {
+    return typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke);
+  }
+
+  async rawRpc(service, method, args) {
+    // Dentro de Tauri: llamada nativa directa en Rust (sin proxy local ni CORS)
+    if (this.isTauri()) {
+      return window.__TAURI__.core.invoke('odoo_jsonrpc', {
+        odooUrl: this.config.odooUrl,
+        service,
+        method,
+        args,
+      });
+    }
+
+    const endpoint = this.config.useProxy
+      ? '/api/odoo/jsonrpc'
+      : `${this.config.odooUrl.replace(/\/+$/, '')}/jsonrpc`;
+
+    const payload = this.config.useProxy
+      ? {
+          odooUrl: this.config.odooUrl,
+          id: Math.floor(Math.random() * 1000000),
+          params: { service, method, args },
+        }
+      : {
+          jsonrpc: '2.0',
+          method: 'call',
+          id: Math.floor(Math.random() * 1000000),
+          params: { service, method, args },
+        };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      const errMsg =
+        data?.error?.data?.message ||
+        data?.error?.message ||
+        `HTTP ${res.status} al conectar con Odoo`;
+      throw new Error(errMsg);
+    }
+    return data.result;
+  }
+
+  // Llamada nativa API JSON-2 de Odoo 19 (/json/2/<model>/<method>)
+  async rawJson2(model, method, body = {}) {
+    if (this.isTauri()) {
+      return window.__TAURI__.core.invoke('odoo_json2', {
+        odooUrl: this.config.odooUrl,
+        db: this.config.db,
+        apiKey: this.config.apiKey,
+        model,
+        method,
+        body,
+      });
+    }
+
+    const endpoint = this.config.useProxy
+      ? '/api/odoo/json2'
+      : `${this.config.odooUrl.replace(/\/+$/, '')}/json/2/${model}/${method}`;
+
+    const fetchOpts = this.config.useProxy
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            odooUrl: this.config.odooUrl,
+            db: this.config.db,
+            apiKey: this.config.apiKey,
+            model,
+            method,
+            body,
+          }),
+        }
+      : {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `bearer ${this.config.apiKey}`,
+            'X-Odoo-Database': this.config.db,
+          },
+          body: JSON.stringify(body),
+        };
+
+    const res = await fetch(endpoint, fetchOpts);
+    const data = await res.json();
+    if (!res.ok) {
+      const errMsg = data?.message || data?.error?.message || `Odoo 19 JSON-2 HTTP ${res.status}`;
+      throw new Error(errMsg);
+    }
+    return data;
+  }
+
+  async listDatabases(odooUrlOverride = null) {
+    const prevUrl = this.config.odooUrl;
+    if (odooUrlOverride) this.config.odooUrl = odooUrlOverride;
+    try {
+      const dbs = await this.rawRpc('db', 'list', []);
+      return Array.isArray(dbs) ? dbs : [];
+    } finally {
+      this.config.odooUrl = prevUrl;
+    }
+  }
+
+  async authenticate() {
+    if (this.isDemo()) {
+      this.uid = 1;
+      this.serverVersion = 'Demo Local';
+      this.verifactuStatus = { checked: true, installed: false, modules: [] };
+      return { uid: 1, version: this.serverVersion, verifactu: this.verifactuStatus };
+    }
+
+    // Obtener versión de Odoo
+    let versionStr = 'Odoo 19';
+    try {
+      const versionInfo = await this.rawRpc('common', 'version', []);
+      versionStr = versionInfo?.server_version || 'Odoo 19';
+    } catch {}
+    this.serverVersion = versionStr;
+
+    if (this.config.protocol === 'json2') {
+      if (!this.config.apiKey) {
+        throw new Error('La API JSON-2 de Odoo 19 requiere una API Key (Preferencias → Seguridad de la cuenta → Claves API).');
+      }
+      // Verificar acceso leyendo el usuario actual o res.company
+      const companies = await this.rawJson2('res.company', 'search_read', {
+        domain: [],
+        fields: ['id', 'name', 'vat', 'street', 'city', 'phone'],
+        limit: 1,
+      });
+      this.uid = 1; // Autenticado por Bearer API Key
+      this.applyCompanyInfo(companies?.[0]);
+    } else {
+      const uid = await this.rawRpc('common', 'authenticate', [
+        this.config.db,
+        this.config.username,
+        this.config.apiKey,
+        {},
+      ]);
+      if (!uid) {
+        throw new Error('Credenciales inválidas en Odoo 19 (revisa BD "odoo-db", usuario y contraseña o API Key).');
+      }
+      this.uid = uid;
+      try {
+        const companies = await this.executeKw('res.company', 'search_read', [[]], {
+          fields: ['id', 'name', 'vat', 'street', 'city', 'phone'],
+          limit: 1,
+        });
+        this.applyCompanyInfo(companies?.[0]);
+      } catch {}
+    }
+
+    // Comprobar estado de VeriFactu y cargar diarios de pago/venta en segundo plano
+    await Promise.allSettled([
+      this.checkVerifactuStatus(),
+      this.loadOdooJournals(),
+      this.loadOdooPricelists(),
+    ]);
+
+    // Precarga en segundo plano (clientes + catálogo rápido) para que F4 abra en 0 ms
+    this.preloadCatalogs();
+
+    return { uid: this.uid, version: this.serverVersion, verifactu: this.verifactuStatus };
+  }
+
+  preloadCatalogs() {
+    if (this.isDemo() || this._preloadPromise) return this._preloadPromise;
+    this._preloadPromise = Promise.allSettled([
+      this.getCustomers(),
+      this.getProducts(),
+    ]).finally(() => {
+      this._preloadPromise = null;
+    });
+    return this._preloadPromise;
+  }
+
+  applyCompanyInfo(c) {
+    if (!c) return;
+    this.companyInfo = {
+      name: c.name || 'Odoo 19',
+      vat: c.vat || '',
+      address: c.street || '',
+      city: c.city || '',
+      phone: c.phone || '',
+      warehouse: 'ALMACÉN PRINCIPAL',
+      station: 'ODOO-19',
+      user: (this.config.username || 'USUARIO').toUpperCase(),
+      fiscalYear: String(new Date().getFullYear()),
+    };
+  }
+
+  async ensureAuth() {
+    if (!this.uid) await this.authenticate();
+  }
+
+  // Capa unificada que ejecuta contra JSON-RPC o JSON-2 de Odoo 19 de forma transparente
+  async executeKw(model, method, args = [], kwargs = {}) {
+    await this.ensureAuth();
+    if (this.config.protocol === 'json2') {
+      const body = { ...kwargs };
+      if (method === 'search_read' && Array.isArray(args) && args.length > 0) {
+        body.domain = args[0];
+      } else if (method === 'create' && Array.isArray(args) && args.length > 0) {
+        body.vals_list = Array.isArray(args[0]) ? args[0] : [args[0]];
+      } else if (method === 'read' && Array.isArray(args) && args.length > 0) {
+        body.ids = args[0];
+      } else if (method === 'write' && Array.isArray(args) && args.length >= 2) {
+        body.ids = args[0];
+        body.vals = args[1];
+      } else if (
+        (method === 'action_post' ||
+          method === 'action_confirm' ||
+          method === 'button_validate' ||
+          method === 'action_create_payments' ||
+          method === 'create_invoices' ||
+          method === 'action_quotation_sent') &&
+        Array.isArray(args) &&
+        args.length > 0
+      ) {
+        body.ids = args[0];
+      } else if (method === 'fields_get' && Array.isArray(args) && args.length > 0) {
+        body.allfields = args[0];
+      }
+      const res = await this.rawJson2(model, method, body);
+      // En Odoo 19 JSON-2, create con vals_list devuelve [id]; normalizamos al primer id si se pasó un único dict
+      if (method === 'create' && Array.isArray(res) && !Array.isArray(args[0])) {
+        return res[0];
+      }
+      return res;
+    }
+
+    return this.rawRpc('object', 'execute_kw', [
+      this.config.db,
+      this.uid,
+      this.config.apiKey,
+      model,
+      method,
+      args,
+      kwargs,
+    ]);
+  }
+
+  // Consulta segura de campos existentes en Odoo 19 (evita errores si falta algún módulo opcional)
+  async getAvailableFields(model, desiredFields) {
+    if (this.modelFieldsCache.has(model)) {
+      const existing = this.modelFieldsCache.get(model);
+      return desiredFields.filter((f) => existing.has(f));
+    }
+    try {
+      const meta = await this.executeKw(model, 'fields_get', [], { attributes: ['type'] });
+      const fieldSet = new Set(Object.keys(meta || {}));
+      this.modelFieldsCache.set(model, fieldSet);
+      return desiredFields.filter((f) => fieldSet.has(f));
+    } catch {
+      return desiredFields;
+    }
+  }
+
+  async checkVerifactuStatus() {
+    try {
+      const mods = await this.executeKw(
+        'ir.module.module',
+        'search_read',
+        [[['name', 'ilike', 'verifactu'], ['state', '=', 'installed']]],
+        { fields: ['name', 'shortdesc', 'state'] }
+      );
+      this.verifactuStatus = {
+        checked: true,
+        installed: Array.isArray(mods) && mods.length > 0,
+        modules: (mods || []).map((m) => m.name),
+      };
+    } catch {
+      this.verifactuStatus = { checked: false, installed: false, modules: [] };
+    }
+    return this.verifactuStatus;
+  }
+
+  async loadOdooJournals() {
+    try {
+      const journals = await this.executeKw(
+        'account.journal',
+        'search_read',
+        [[['type', 'in', ['cash', 'bank', 'sale']]]],
+        { fields: ['id', 'code', 'name', 'type'], order: 'sequence asc, id asc' }
+      );
+      this.cachedSaleJournals = journals.filter((j) => j.type === 'sale');
+      const payJournals = journals.filter((j) => j.type === 'cash' || j.type === 'bank');
+      if (payJournals.length > 0) {
+        this.cachedPaymentMethods = [
+          ...payJournals.map((j, idx) => ({
+            id: `journal_${j.id}`,
+            journalId: j.id,
+            code: j.code || String(idx).padStart(3, '0'),
+            name: j.name,
+            type: j.type,
+          })),
+          { id: 'credit', journalId: null, code: 'CRD', name: 'CRÉDITO / PENDIENTE DE COBRO', type: 'credit' },
+        ];
+      }
+    } catch {}
+  }
+
+  async loadOdooPricelists() {
+    try {
+      const pls = await this.executeKw(
+        'product.pricelist',
+        'search_read',
+        [[['active', '=', true]]],
+        { fields: ['id', 'name'], limit: 10 }
+      );
+      this.cachedPricelists = pls || [];
+    } catch {
+      this.cachedPricelists = [];
+    }
+  }
+
+  getNextDemoNumber(docTypeId) {
+    let seqs = { invoice: 1425, simplified: 5792, delivery: 860, order: 312, proforma: 89, quotation: 415 };
+    try {
+      const saved = localStorage.getItem(STORAGE_SEQ_KEY);
+      if (saved) seqs = { ...seqs, ...JSON.parse(saved) };
+    } catch {}
+    return seqs[docTypeId] || 1;
+  }
+
+  incrementDemoNumber(docTypeId) {
+    let seqs = { invoice: 1425, simplified: 5792, delivery: 860, order: 312, proforma: 89, quotation: 415 };
+    try {
+      const saved = localStorage.getItem(STORAGE_SEQ_KEY);
+      if (saved) seqs = { ...seqs, ...JSON.parse(saved) };
+    } catch {}
+    seqs[docTypeId] = (seqs[docTypeId] || 1) + 1;
+    try {
+      localStorage.setItem(STORAGE_SEQ_KEY, JSON.stringify(seqs));
+    } catch {}
+    return seqs[docTypeId];
+  }
+
+  getPaymentMethods() {
+    if (!this.isDemo() && this.cachedPaymentMethods && this.cachedPaymentMethods.length > 0) {
+      return this.cachedPaymentMethods;
+    }
+    return DEMO_PAYMENT_METHODS;
+  }
+
+  async getCustomers(forceRefresh = false) {
+    if (this.isDemo()) {
+      return DEMO_CUSTOMERS;
+    }
+    if (this.cachedCustomers && !forceRefresh) return this.cachedCustomers;
+    if (this._customersPromise && !forceRefresh) return this._customersPromise;
+
+    this._customersPromise = (async () => {
+      // Sin 'mobile' (eliminado en Odoo 19)
+      const desired = [
+        'id',
+        'ref',
+        'name',
+        'commercial_company_name',
+        'vat',
+        'street',
+        'city',
+        'zip',
+        'state_id',
+        'phone',
+        'email',
+        'credit',
+        'property_product_pricelist',
+        'property_payment_term_id',
+        'comment',
+      ];
+      const fields = await this.getAvailableFields('res.partner', desired);
+
+      const BATCH_SIZE = 1000;
+      const domain = [['active', '=', true], '|', ['parent_id', '=', false], ['type', 'in', ['contact', false]]];
+      const allPartners = [];
+      const seenIds = new Set();
+      let offset = 0;
+
+      while (true) {
+        const batch = await this.executeKw(
+          'res.partner',
+          'search_read',
+          [domain],
+          { fields, order: 'name asc, id asc', limit: BATCH_SIZE, offset }
+        );
+        if (!Array.isArray(batch) || batch.length === 0) break;
+
+        let addedInBatch = 0;
+        for (const p of batch) {
+          if (!seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            allPartners.push(p);
+            addedInBatch++;
+          }
+        }
+        if (addedInBatch === 0 || batch.length < BATCH_SIZE) break;
+        offset += BATCH_SIZE;
+      }
+
+      this.cachedCustomers = allPartners.map((p) => ({
+        id: p.id,
+        code: p.ref || String(p.id).padStart(6, '0'),
+        name: p.name || '',
+        commercialName: p.commercial_company_name || p.name || '',
+        vat: p.vat || '',
+        address: p.street || '',
+        city: p.city || '',
+        zip: p.zip || '',
+        province: Array.isArray(p.state_id) ? p.state_id[1] : '',
+        phone: p.phone || '',
+        email: p.email || '',
+        pricelistId: Array.isArray(p.property_product_pricelist) ? p.property_product_pricelist[0] : 1,
+        pricelistName: Array.isArray(p.property_product_pricelist) ? p.property_product_pricelist[1] : 'Tarifa General',
+        discount: 0,
+        earlyPayDiscount: 0,
+        paymentTerm: Array.isArray(p.property_payment_term_id) ? p.property_payment_term_id[1] : 'Contado',
+        balance: Number(p.credit || 0),
+        pendingDeliveryTotal: 0,
+        pendingDeliveryCount: 0,
+        lastDeliveryDate: '-',
+        notes: (p.comment || '').replace(/<[^>]+>/g, '').trim(),
+        active: true,
+      }));
+      return this.cachedCustomers;
+    })().finally(() => {
+      this._customersPromise = null;
+    });
+
+    return this._customersPromise;
+  }
+
+  async getCustomerStatus(customer) {
+    if (this.isDemo()) {
+      return {
+        balance: customer.balance || 0,
+        pendingDeliveryTotal: customer.pendingDeliveryTotal || 0,
+        pendingDeliveryCount: customer.pendingDeliveryCount || 0,
+        lastDeliveryDate: customer.lastDeliveryDate || '-',
+      };
+    }
+    const cached = this.customerStatusCache.get(customer.id);
+    if (cached && Date.now() - cached.ts < 60000) {
+      return cached.data;
+    }
+    try {
+      const openOrders = await this.executeKw(
+        'sale.order',
+        'search_read',
+        [[['partner_id', '=', customer.id], ['invoice_status', '=', 'to invoice']]],
+        { fields: ['amount_total', 'date_order'], order: 'date_order desc', limit: 50 }
+      );
+      const total = openOrders.reduce((s, o) => s + Number(o.amount_total || 0), 0);
+      const data = {
+        balance: customer.balance || 0,
+        pendingDeliveryTotal: total,
+        pendingDeliveryCount: openOrders.length,
+        lastDeliveryDate: openOrders[0]?.date_order?.slice(0, 10) || '-',
+      };
+      this.customerStatusCache.set(customer.id, { ts: Date.now(), data });
+      return data;
+    } catch {
+      return {
+        balance: customer.balance || 0,
+        pendingDeliveryTotal: 0,
+        pendingDeliveryCount: 0,
+        lastDeliveryDate: '-',
+      };
+    }
+  }
+
+  async getProducts(forceRefresh = false) {
+    if (this.isDemo()) {
+      return DEMO_PRODUCTS;
+    }
+    if (this.cachedProducts && !forceRefresh) return this.cachedProducts;
+    if (this._productsPromise && !forceRefresh) return this._productsPromise;
+
+    this._productsPromise = (async () => {
+      // Cargar impuestos de venta
+      try {
+        const taxes = await this.executeKw(
+          'account.tax',
+          'search_read',
+          [[['type_tax_use', '=', 'sale']]],
+          { fields: ['id', 'amount', 'name'] }
+        );
+        this.cachedTaxes.clear();
+        for (const t of taxes) {
+          this.cachedTaxes.set(t.id, Number(t.amount || 21));
+        }
+      } catch {}
+
+      // Cargar reglas de tarifas reales (product.pricelist.item) si existen (paginado)
+      const rulesByTmpl = new Map();
+      const globalRules = [];
+      try {
+        if (this.cachedPricelists.length > 0) {
+          const plIds = this.cachedPricelists.map((pl) => pl.id);
+          const itemBatchSize = 1000;
+          let itemOffset = 0;
+          while (true) {
+            const items = await this.executeKw(
+              'product.pricelist.item',
+              'search_read',
+              [[['pricelist_id', 'in', plIds]]],
+              {
+                fields: ['pricelist_id', 'applied_on', 'product_tmpl_id', 'compute_price', 'fixed_price', 'percent_price'],
+                order: 'id asc',
+                limit: itemBatchSize,
+                offset: itemOffset,
+              }
+            );
+            if (!Array.isArray(items) || items.length === 0) break;
+            for (const it of items) {
+              const plId = Array.isArray(it.pricelist_id) ? it.pricelist_id[0] : null;
+              if (!plId) continue;
+              if (it.applied_on === '3_global') {
+                globalRules.push({ plId, ...it });
+              } else if (Array.isArray(it.product_tmpl_id)) {
+                const tid = it.product_tmpl_id[0];
+                if (!rulesByTmpl.has(tid)) rulesByTmpl.set(tid, []);
+                rulesByTmpl.get(tid).push({ plId, ...it });
+              }
+            }
+            if (items.length < itemBatchSize) break;
+            itemOffset += itemBatchSize;
+          }
+        }
+      } catch {}
+
+      // Fase 1 ultrarrápida: NO pedimos qty_available/virtual_available aquí (evita cálculo lento de stock en 1000+ productos)
+      const desired = [
+        'id',
+        'product_tmpl_id',
+        'default_code',
+        'name',
+        'barcode',
+        'list_price',
+        'standard_price',
+        'categ_id',
+        'uom_id',
+        'taxes_id',
+      ];
+      const fields = await this.getAvailableFields('product.product', desired);
+
+      const BATCH_SIZE = 1000;
+      const domain = [['sale_ok', '=', true], ['active', '=', true]];
+      const allProducts = [];
+      const seenIds = new Set();
+      let offset = 0;
+
+      while (true) {
+        const batch = await this.executeKw(
+          'product.product',
+          'search_read',
+          [domain],
+          { fields, order: 'default_code asc, name asc, id asc', limit: BATCH_SIZE, offset }
+        );
+        if (!Array.isArray(batch) || batch.length === 0) break;
+
+        let addedInBatch = 0;
+        for (const p of batch) {
+          if (!seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            allProducts.push(p);
+            addedInBatch++;
+          }
+        }
+        if (addedInBatch === 0 || batch.length < BATCH_SIZE) break;
+        offset += BATCH_SIZE;
+      }
+
+      this.cachedProducts = allProducts.map((p) => {
+        const firstTaxId = Array.isArray(p.taxes_id) && p.taxes_id.length > 0 ? p.taxes_id[0] : null;
+        const taxRate = firstTaxId && this.cachedTaxes.has(firstTaxId) ? this.cachedTaxes.get(firstTaxId) : 21;
+        const basePrice = Number(p.list_price || 0);
+        const cost = Number(p.standard_price || 0);
+        const tmplId = Array.isArray(p.product_tmpl_id) ? p.product_tmpl_id[0] : null;
+        const prodRules = tmplId ? rulesByTmpl.get(tmplId) || [] : [];
+
+        const tariffs =
+          this.cachedPricelists.length > 0
+            ? this.cachedPricelists.map((pl) => {
+                const rule =
+                  prodRules.find((r) => r.plId === pl.id) ||
+                  globalRules.find((r) => r.plId === pl.id);
+                let price = basePrice;
+                let dto = 0;
+                if (rule) {
+                  if (rule.compute_price === 'fixed') {
+                    price = Number(rule.fixed_price || basePrice);
+                    dto = basePrice > 0 ? Math.max(0, ((basePrice - price) / basePrice) * 100) : 0;
+                  } else if (rule.compute_price === 'percentage') {
+                    dto = Number(rule.percent_price || 0);
+                    price = Number((basePrice * (1 - dto / 100)).toFixed(2));
+                  }
+                }
+                return { id: pl.id, name: pl.name, dto: Number(dto.toFixed(2)), price };
+              })
+            : [{ id: 1, name: 'Tarifa General', dto: 0, price: basePrice }];
+
+        return {
+          id: p.id,
+          code: p.default_code || String(p.id),
+          name: p.name || '',
+          barcode: p.barcode || '',
+          category: Array.isArray(p.categ_id) ? p.categ_id[1] : 'General',
+          supplier: '-',
+          uom: Array.isArray(p.uom_id) ? p.uom_id[1] : 'Ud',
+          taxRate,
+          taxIds: Array.isArray(p.taxes_id) ? p.taxes_id : [],
+          cost,
+          lastPurchasePrice: cost,
+          avgPurchasePrice: cost,
+          price: basePrice,
+          stock: null,
+          virtualStock: null,
+          tariffs,
+        };
+      });
+
+      // Fase 2 en segundo plano: hidratar stock real sin bloquear F4
+      this.hydrateProductStockInBackground();
+      return this.cachedProducts;
+    })().finally(() => {
+      this._productsPromise = null;
+    });
+
+    return this._productsPromise;
+  }
+
+  async hydrateProductStockInBackground() {
+    if (this.isDemo() || this._stockHydrating || !this.cachedProducts || this.cachedProducts.length === 0) return;
+    this._stockHydrating = true;
+    try {
+      const stockFields = await this.getAvailableFields('product.product', ['id', 'qty_available', 'virtual_available']);
+      if (!stockFields.includes('qty_available')) return;
+      const byId = new Map(this.cachedProducts.map((p) => [p.id, p]));
+      const ids = this.cachedProducts.map((p) => p.id);
+      const batchSize = 250;
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const chunk = ids.slice(i, i + batchSize);
+        const rows = await this.executeKw('product.product', 'read', [chunk], { fields: stockFields });
+        for (const r of rows || []) {
+          const target = byId.get(r.id);
+          if (target) {
+            target.stock = Number(r.qty_available ?? 0);
+            target.virtualStock = Number(r.virtual_available ?? 0);
+          }
+        }
+      }
+    } catch {
+      // Si no tiene módulo de stock o falla en background, se mantiene sin bloquear
+    } finally {
+      this._stockHydrating = false;
+    }
+  }
+
+  async getProductSalesHistory(productId, customerId = null) {
+    if (this.isDemo()) {
+      return this.demoSalesHistory
+        .filter((h) => h.productId === productId && (customerId ? h.customerId === customerId : true))
+        .sort((a, b) => b.date.localeCompare(a.date));
+    }
+
+    const domain = [
+      ['product_id', '=', productId],
+      ['move_id.move_type', 'in', ['out_invoice', 'out_refund']],
+      ['move_id.state', '=', 'posted'],
+    ];
+    if (customerId) domain.push(['partner_id', '=', customerId]);
+
+    try {
+      const lines = await this.executeKw('account.move.line', 'search_read', [domain], {
+        fields: ['date', 'move_id', 'partner_id', 'product_id', 'quantity', 'price_unit', 'discount'],
+        order: 'date desc',
+        limit: 40,
+      });
+      if (lines.length > 0) {
+        return lines.map((l) => ({
+          id: l.id,
+          date: l.date || '',
+          docType: 'Factura',
+          docNum: Array.isArray(l.move_id) ? l.move_id[1] : '',
+          customerId: Array.isArray(l.partner_id) ? l.partner_id[0] : null,
+          customerName: Array.isArray(l.partner_id) ? l.partner_id[1] : '',
+          productId,
+          productName: Array.isArray(l.product_id) ? l.product_id[1] : '',
+          qty: Number(l.quantity || 0),
+          price: Number(l.price_unit || 0),
+          discount: Number(l.discount || 0),
+        }));
+      }
+    } catch {}
+
+    const soDomain = [['product_id', '=', productId], ['state', 'in', ['sale', 'done']]];
+    if (customerId) soDomain.push(['order_partner_id', '=', customerId]);
+    try {
+      const sol = await this.executeKw('sale.order.line', 'search_read', [soDomain], {
+        fields: ['create_date', 'order_id', 'order_partner_id', 'product_uom_qty', 'price_unit', 'discount'],
+        order: 'id desc',
+        limit: 40,
+      });
+      return sol.map((l) => ({
+        id: l.id,
+        date: (l.create_date || '').slice(0, 10),
+        docType: 'Pedido',
+        docNum: Array.isArray(l.order_id) ? l.order_id[1] : '',
+        customerId: Array.isArray(l.order_partner_id) ? l.order_partner_id[0] : null,
+        customerName: Array.isArray(l.order_partner_id) ? l.order_partner_id[1] : '',
+        productId,
+        qty: Number(l.product_uom_qty || 0),
+        price: Number(l.price_unit || 0),
+        discount: Number(l.discount || 0),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async getProductPurchaseHistory(productId) {
+    if (this.isDemo()) {
+      return DEMO_PURCHASE_HISTORY.filter((h) => h.productId === productId).sort((a, b) =>
+        b.date.localeCompare(a.date)
+      );
+    }
+
+    try {
+      const pol = await this.executeKw(
+        'purchase.order.line',
+        'search_read',
+        [[['product_id', '=', productId], ['state', 'in', ['purchase', 'done']]]],
+        {
+          fields: ['date_planned', 'order_id', 'partner_id', 'product_qty', 'price_unit', 'discount'],
+          order: 'id desc',
+          limit: 30,
+        }
+      );
+      return pol.map((l) => ({
+        id: l.id,
+        date: (l.date_planned || '').slice(0, 10),
+        docNum: Array.isArray(l.order_id) ? l.order_id[1] : '',
+        supplier: Array.isArray(l.partner_id) ? l.partner_id[1] : '',
+        productId,
+        qty: Number(l.product_qty || 0),
+        price: Number(l.price_unit || 0),
+        discount: Number(l.discount || 0),
+      }));
+    } catch {
+      try {
+        const aml = await this.executeKw(
+          'account.move.line',
+          'search_read',
+          [[['product_id', '=', productId], ['move_id.move_type', '=', 'in_invoice'], ['move_id.state', '=', 'posted']]],
+          {
+            fields: ['date', 'move_id', 'partner_id', 'quantity', 'price_unit', 'discount'],
+            order: 'date desc',
+            limit: 30,
+          }
+        );
+        return aml.map((l) => ({
+          id: l.id,
+          date: l.date || '',
+          docNum: Array.isArray(l.move_id) ? l.move_id[1] : '',
+          supplier: Array.isArray(l.partner_id) ? l.partner_id[1] : '',
+          productId,
+          qty: Number(l.quantity || 0),
+          price: Number(l.price_unit || 0),
+          discount: Number(l.discount || 0),
+        }));
+      } catch {
+        return [];
+      }
+    }
+  }
+
+  computeEffectiveDiscount(lineDto, globalDto, earlyPayDto) {
+    const l = 1 - (Number(lineDto) || 0) / 100;
+    const g = 1 - (Number(globalDto) || 0) / 100;
+    const e = 1 - (Number(earlyPayDto) || 0) / 100;
+    return Math.round(100 * (1 - l * g * e) * 10000) / 10000;
+  }
+
+  buildShippingLine(shippingCost, isOrderLine) {
+    const amount = Number(shippingCost) || 0;
+    if (amount <= 0) return null;
+    const vals = {
+      product_id: false,
+      name: 'Gastos de envío / Portes',
+      price_unit: amount,
+      discount: 0,
+    };
+    if (isOrderLine) vals.product_uom_qty = 1;
+    else vals.quantity = 1;
+    return [0, 0, vals];
+  }
+
+  async validatePickingsForOrder(orderId) {
+    try {
+      const pickings = await this.executeKw(
+        'stock.picking',
+        'search_read',
+        [[['sale_id', '=', orderId], ['state', 'not in', ['done', 'cancel']]]],
+        { fields: ['id', 'move_ids'] }
+      );
+      for (const p of pickings || []) {
+        if (Array.isArray(p.move_ids) && p.move_ids.length > 0) {
+          try {
+            const moves = await this.executeKw('stock.move', 'read', [p.move_ids], {
+              fields: ['id', 'product_uom_qty'],
+            });
+            for (const m of moves || []) {
+              try {
+                await this.executeKw('stock.move', 'write', [[m.id], { quantity: m.product_uom_qty }]);
+              } catch {}
+            }
+          } catch {}
+        }
+        await this.executeKw(
+          'stock.picking',
+          'button_validate',
+          [[p.id]],
+          { context: { skip_backorder: true, skip_sms: true } }
+        );
+      }
+    } catch (pickErr) {
+      console.warn('Validación automática de albarán omitida:', pickErr);
+    }
+  }
+
+  async registerAdvancePayment(doc, orderRef, paymentInfo) {
+    const amt = Number(paymentInfo?.delivered || 0);
+    if (amt <= 0 || paymentInfo?.method?.type === 'credit') return null;
+
+    const avail = await this.getAvailableFields('account.payment', [
+      'payment_type',
+      'partner_type',
+      'partner_id',
+      'amount',
+      'date',
+      'memo',
+      'ref',
+      'journal_id',
+    ]);
+    const payVals = {};
+    if (avail.includes('payment_type')) payVals.payment_type = 'inbound';
+    if (avail.includes('partner_type')) payVals.partner_type = 'customer';
+    if (avail.includes('partner_id')) payVals.partner_id = doc.customer.id;
+    if (avail.includes('amount')) payVals.amount = amt;
+    if (avail.includes('date')) payVals.date = doc.date;
+    const label = `Entrega a cuenta ${orderRef} (${paymentInfo.method?.name || ''})`.trim();
+    if (avail.includes('memo')) payVals.memo = label;
+    else if (avail.includes('ref')) payVals.ref = label;
+    if (avail.includes('journal_id') && paymentInfo.method?.journalId) {
+      payVals.journal_id = paymentInfo.method.journalId;
+    }
+
+    const payId = await this.executeKw('account.payment', 'create', [payVals]);
+    await this.executeKw('account.payment', 'action_post', [[payId]]);
+    return payId;
+  }
+
+  async saveDocument(doc, totals, paymentInfo = null) {
+    if (this.isDemo()) {
+      const num = this.getNextDemoNumber(doc.type.id);
+      this.incrementDemoNumber(doc.type.id);
+      const docRef = `${doc.serie}/${String(num).padStart(4, '0')}`;
+      const record = {
+        id: Date.now(),
+        ref: docRef,
+        typeId: doc.type.id,
+        typeLabel: doc.type.label,
+        date: doc.date,
+        deliveryDate: doc.deliveryDate,
+        customer: doc.customer,
+        lines: doc.lines.filter((l) => l.productId || l.code),
+        totals,
+        paymentInfo,
+        notes: doc.notes,
+        contact: doc.contact,
+        clientOrderRef: doc.clientOrderRef,
+        shippingAddress: doc.shippingAddress,
+        globalDiscount: doc.globalDiscount,
+        earlyPayDiscount: doc.earlyPayDiscount,
+        shippingCost: doc.shippingCost,
+        savedAt: new Date().toISOString(),
+        odooSynced: false,
+      };
+
+      const docs = this.getDemoSavedDocuments();
+      docs.unshift(record);
+      try {
+        localStorage.setItem(STORAGE_DOCS_KEY, JSON.stringify(docs.slice(0, 100)));
+      } catch {}
+
+      for (const l of record.lines) {
+        if (l.productId) {
+          this.demoSalesHistory.unshift({
+            id: Date.now() + Math.random(),
+            date: doc.date,
+            docType: doc.type.label,
+            docNum: docRef,
+            customerId: doc.customer.id,
+            customerCode: doc.customer.code,
+            customerName: doc.customer.name,
+            productId: l.productId,
+            productCode: l.code,
+            productName: l.description,
+            qty: l.qty,
+            price: l.price,
+            discount: l.discount,
+            cost: l.cost,
+          });
+        }
+      }
+      return { id: record.id, ref: docRef, model: `DEMO (${doc.type.odooModel})`, record };
+    }
+
+    // MODO ODOO 19 LIVE (sin VeriFactu: facturación estándar + baja real de stock)
+    const validLines = doc.lines.filter((l) => l.productId || l.description);
+    const isInvoiceDoc = doc.type.id === 'invoice' || doc.type.id === 'simplified';
+
+    const buildOrderLine = (l, includeCost) => {
+      const vals = {
+        product_id: l.productId || false,
+        name: l.description,
+        product_uom_qty: l.qty,
+        price_unit: l.price,
+        discount: this.computeEffectiveDiscount(l.discount, doc.globalDiscount, doc.earlyPayDiscount),
+      };
+      if (includeCost && typeof l.cost === 'number') {
+        vals.purchase_price = l.cost;
+      }
+      return [0, 0, vals];
+    };
+
+    const discountNotes = [];
+    if (Number(doc.globalDiscount) > 0) discountNotes.push(`Dto. comercial ${doc.globalDiscount}%`);
+    if (Number(doc.earlyPayDiscount) > 0) discountNotes.push(`Dto. p. pago ${doc.earlyPayDiscount}%`);
+    const baseNote = [doc.notes, discountNotes.length > 0 ? `[${discountNotes.join(' · ')}]` : '']
+      .filter(Boolean)
+      .join('\n');
+
+    const createSaleOrder = async (includeCost, extraRef = null) => {
+      const orderLines = validLines.map((l) => buildOrderLine(l, includeCost));
+      const shipLine = this.buildShippingLine(doc.shippingCost, true);
+      if (shipLine) orderLines.push(shipLine);
+
+      const orderVals = {
+        partner_id: doc.customer.id,
+        date_order: `${doc.date} 12:00:00`,
+        client_order_ref: extraRef !== null ? extraRef : doc.clientOrderRef || false,
+        note: baseNote || false,
+        order_line: orderLines,
+      };
+      return this.executeKw('sale.order', 'create', [orderVals]);
+    };
+
+    if (isInvoiceDoc) {
+      const costNotes = validLines
+        .filter((l) => l.costModified)
+        .map((l) => `${l.code}: coste=${l.cost.toFixed(2)}€, margen=${(l.subtotal - l.cost * l.qty).toFixed(2)}€`)
+        .join(' | ');
+      const narration = [baseNote, costNotes ? `[Costes modificados: ${costNotes}]` : '']
+        .filter(Boolean)
+        .join('\n');
+
+      const fsJournal =
+        doc.type.id === 'simplified' && this.cachedSaleJournals.length > 1
+          ? this.cachedSaleJournals.find((j) => /fs|simpl|tpv|tick/i.test(`${j.code} ${j.name}`))
+          : null;
+      const moveAvail = await this.getAvailableFields('account.move', ['l10n_es_is_simplified']);
+
+      let moveId = null;
+
+      // Flujo completo: sale.order -> confirmar -> validar albarán (baja stock) -> crear factura
+      try {
+        let orderId;
+        try {
+          orderId = await createSaleOrder(true);
+        } catch {
+          orderId = await createSaleOrder(false);
+        }
+        await this.executeKw('sale.order', 'action_confirm', [[orderId]]);
+        await this.validatePickingsForOrder(orderId);
+
+        const invWizId = await this.executeKw(
+          'sale.advance.payment.inv',
+          'create',
+          [{ advance_payment_method: 'delivered' }],
+          { context: { active_model: 'sale.order', active_ids: [orderId] } }
+        );
+        await this.executeKw('sale.advance.payment.inv', 'create_invoices', [[invWizId]]);
+        const [soData] = await this.executeKw('sale.order', 'read', [[orderId]], { fields: ['invoice_ids'] });
+        if (Array.isArray(soData?.invoice_ids) && soData.invoice_ids.length > 0) {
+          moveId = soData.invoice_ids[0];
+        }
+      } catch (soErr) {
+        console.warn('Flujo pedido->albarán->factura no disponible, creando factura directa:', soErr);
+      }
+
+      if (moveId) {
+        const patchVals = {
+          invoice_date: doc.date,
+          ref: doc.clientOrderRef || (doc.type.id === 'simplified' ? 'Factura Simplificada (Mostrador)' : false),
+          narration: narration || false,
+        };
+        if (fsJournal) patchVals.journal_id = fsJournal.id;
+        if (doc.type.id === 'simplified' && moveAvail.includes('l10n_es_is_simplified')) {
+          patchVals.l10n_es_is_simplified = true;
+        }
+        try {
+          await this.executeKw('account.move', 'write', [[moveId], patchVals]);
+        } catch {}
+      } else {
+        // Fallback: factura directa si el módulo sale no está instalado o no generó invoice_ids
+        const invLines = validLines.map((l) => [
+          0,
+          0,
+          {
+            product_id: l.productId || false,
+            name: l.description,
+            quantity: l.qty,
+            price_unit: l.price,
+            discount: this.computeEffectiveDiscount(l.discount, doc.globalDiscount, doc.earlyPayDiscount),
+          },
+        ]);
+        const shipInv = this.buildShippingLine(doc.shippingCost, false);
+        if (shipInv) invLines.push(shipInv);
+
+        const moveVals = {
+          move_type: 'out_invoice',
+          partner_id: doc.customer.id,
+          invoice_date: doc.date,
+          ref: doc.clientOrderRef || (doc.type.id === 'simplified' ? 'Factura Simplificada (Mostrador)' : false),
+          narration: narration || false,
+          invoice_line_ids: invLines,
+        };
+        if (fsJournal) moveVals.journal_id = fsJournal.id;
+        if (doc.type.id === 'simplified' && moveAvail.includes('l10n_es_is_simplified')) {
+          moveVals.l10n_es_is_simplified = true;
+        }
+        moveId = await this.executeKw('account.move', 'create', [moveVals]);
+      }
+
+      await this.executeKw('account.move', 'action_post', [[moveId]]);
+
+      // Registrar cobro en el diario real de Odoo 19
+      if (paymentInfo && paymentInfo.delivered > 0 && paymentInfo.method?.type !== 'credit') {
+        try {
+          const payAmt = Math.min(paymentInfo.delivered, totals.grandTotal);
+          const wizVals = {
+            amount: payAmt,
+            payment_date: doc.date,
+            communication: `Cobro ${paymentInfo.method?.name || ''}`,
+          };
+          if (paymentInfo.method?.journalId) {
+            wizVals.journal_id = paymentInfo.method.journalId;
+          }
+          const wizardId = await this.executeKw(
+            'account.payment.register',
+            'create',
+            [wizVals],
+            { context: { active_model: 'account.move', active_ids: [moveId] } }
+          );
+          await this.executeKw('account.payment.register', 'action_create_payments', [[wizardId]]);
+        } catch (payErr) {
+          console.warn('Factura publicada en Odoo 19; aviso al registrar pago:', payErr);
+        }
+      }
+
+      const [created] = await this.executeKw('account.move', 'read', [[moveId]], { fields: ['name'] });
+      return {
+        id: moveId,
+        ref: created?.name || `INV/${moveId}`,
+        model: 'Odoo 19 account.move',
+        record: { ...doc, id: moveId, ref: created?.name || `INV/${moveId}`, totals, paymentInfo, lines: validLines },
+      };
+    }
+
+    // Presupuesto / Proforma / Pedido / Albarán -> sale.order
+    const refOverride = doc.type.id === 'proforma' ? doc.clientOrderRef || 'PROFORMA' : null;
+    let orderId;
+    try {
+      orderId = await createSaleOrder(true, refOverride);
+    } catch {
+      orderId = await createSaleOrder(false, refOverride);
+    }
+
+    if (doc.type.id === 'proforma') {
+      try {
+        await this.executeKw('sale.order', 'action_quotation_sent', [[orderId]]);
+      } catch {}
+    }
+
+    if (doc.type.id === 'order' || doc.type.id === 'delivery') {
+      await this.executeKw('sale.order', 'action_confirm', [[orderId]]);
+    }
+
+    if (doc.type.id === 'delivery') {
+      await this.validatePickingsForOrder(orderId);
+    }
+
+    const [created] = await this.executeKw('sale.order', 'read', [[orderId]], { fields: ['name'] });
+    const orderRef = created?.name || `SO/${orderId}`;
+
+    // Entrega a cuenta en Pedido o Albarán
+    if (
+      (doc.type.id === 'order' || doc.type.id === 'delivery') &&
+      paymentInfo &&
+      paymentInfo.delivered > 0 &&
+      paymentInfo.method?.type !== 'credit'
+    ) {
+      try {
+        await this.registerAdvancePayment(doc, orderRef, paymentInfo);
+      } catch (advErr) {
+        console.warn('Documento guardado en Odoo 19; aviso al registrar entrega a cuenta:', advErr);
+      }
+    }
+
+    return {
+      id: orderId,
+      ref: orderRef,
+      model: 'Odoo 19 sale.order',
+      record: { ...doc, id: orderId, ref: orderRef, totals, paymentInfo, lines: validLines },
+    };
+  }
+
+  getDemoSavedDocuments() {
+    try {
+      const raw = localStorage.getItem(STORAGE_DOCS_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  }
+
+  async getRecentDocuments() {
+    if (this.isDemo()) {
+      return this.getDemoSavedDocuments();
+    }
+    const results = [];
+    try {
+      const moves = await this.executeKw(
+        'account.move',
+        'search_read',
+        [[['move_type', '=', 'out_invoice']]],
+        { fields: ['id', 'name', 'invoice_date', 'partner_id', 'amount_total', 'state'], order: 'id desc', limit: 25 }
+      );
+      for (const m of moves) {
+        results.push({
+          id: m.id,
+          ref: m.name,
+          typeLabel: 'Factura',
+          date: m.invoice_date || '',
+          customer: { name: Array.isArray(m.partner_id) ? m.partner_id[1] : '' },
+          totals: { grandTotal: Number(m.amount_total || 0) },
+          state: m.state,
+        });
+      }
+    } catch {}
+    try {
+      const orders = await this.executeKw('sale.order', 'search_read', [[]], {
+        fields: ['id', 'name', 'date_order', 'partner_id', 'amount_total', 'state'],
+        order: 'id desc',
+        limit: 25,
+      });
+      for (const o of orders) {
+        results.push({
+          id: o.id,
+          ref: o.name,
+          typeLabel: o.state === 'draft' ? 'Presupuesto' : 'Pedido/Alb.',
+          date: (o.date_order || '').slice(0, 10),
+          customer: { name: Array.isArray(o.partner_id) ? o.partner_id[1] : '' },
+          totals: { grandTotal: Number(o.amount_total || 0) },
+          state: o.state,
+        });
+      }
+    } catch {}
+    return results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }
+}
+
+export function getDocTypeById(id) {
+  return DOC_TYPES.find((d) => d.id === id) || DOC_TYPES[0];
+}
