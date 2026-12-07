@@ -9,6 +9,9 @@
 
 **Odoo FastERP** ofrece un flujo ágil de mostrador y facturación comercial 100 % orientado a teclado encima de Odoo: sin pantallas pesadas, sin recargas entre campos y con **Modo Demo local** incluido para probar toda la operativa al instante sin servidor.
 
+> [!WARNING]
+> **Aviso fiscal (España — VeriFactu / RD 1007/2023):** Este proyecto **NO cuenta con Declaración Responsable** ni está certificado como Sistema Informático de Facturación (SIF) conforme al Real Decreto 1007/2023 y la Orden HAC/1177/2024. **No debe utilizarse para emitir facturas sujetas a normativa VeriFactu / RRSIF.** Se distribuye «tal cual» (*as is*) bajo licencia MIT, sin garantías y bajo la exclusiva responsabilidad de quien lo utilice.
+
 ---
 
 ## Capturas de pantalla
@@ -130,4 +133,6 @@ El ejecutable compilado se genera en `src-tauri/target/release/odoo-fast-erp.exe
 
 ## Aviso legal / Marcas
 
-**Odoo FastERP** es un proyecto independiente y no está afiliado, respaldado ni patrocinado oficialmente por **Odoo S.A.** *Odoo* es una marca registrada de Odoo S.A. Los datos incluidos en el Modo Demo son completamente ficticios.
+- **Odoo FastERP** es un proyecto independiente y no está afiliado, respaldado ni patrocinado oficialmente por **Odoo S.A.** *Odoo* es una marca registrada de Odoo S.A.
+- Los datos incluidos en el Modo Demo son completamente ficticios.
+- Este software **no dispone de Declaración Responsable** ni certificación VeriFactu / RRSIF (RD 1007/2023). Se publica bajo [licencia MIT](LICENSE), sin garantía de ningún tipo.
