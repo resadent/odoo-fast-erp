@@ -1086,31 +1086,34 @@ export class ModalManager {
     return new Promise((resolve) => {
       let selectedIdx = 0;
       let resolved = false;
+      let vtable = null;
+
       const done = (val) => {
         if (resolved) return;
         resolved = true;
+        if (vtable) vtable.destroy();
         modal.close();
         resolve(val);
       };
 
-      const render = () => {
-        tbody.innerHTML =
-          rows.length === 0
-            ? `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">No hay ventas anteriores registradas${customer ? ` para ${escHtml(customer.name)}` : ''}.</td></tr>`
-            : rows
-                .map(
-                  (r, i) => `
-              <tr class="${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
-                <td>${escHtml(r.date)}</td>
-                <td>${escHtml(r.docType)}</td>
-                <td><strong>${escHtml(r.docNum)}</strong></td>
-                <td>${escHtml(r.customerName)}</td>
-                <td class="num">${formatMoney(r.qty)}</td>
-                <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
-                <td class="num">${formatMoney(r.discount)}%</td>
-              </tr>`
-                )
-                .join('');
+      const buildRowHtml = (r, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td>${escHtml(r.date)}</td>
+          <td>${escHtml(r.docType)}</td>
+          <td><strong>${escHtml(r.docNum)}</strong></td>
+          <td title="${escHtml(r.customerName)}">${escHtml(r.customerName)}</td>
+          <td class="num">${formatMoney(r.qty)}</td>
+          <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
+          <td class="num">${formatMoney(r.discount)}%</td>
+        </tr>`;
+
+      const moveSelection = (nextIdx) => {
+        if (rows.length === 0) return;
+        const clamped = Math.max(0, Math.min(rows.length - 1, nextIdx));
+        if (clamped === selectedIdx) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = clamped;
+        vtable.setSelected(prevIdx, selectedIdx);
       };
 
       const title = customer
@@ -1127,7 +1130,7 @@ export class ModalManager {
             ${customer ? `<span style="color:#0284c7"> · Cliente: ${escHtml(customer.name)}</span>` : ''}
           </div>
           <div class="lookup-table-wrap" style="height:290px">
-            <table class="lookup-table">
+            <table class="lookup-table virtual">
               <thead>
                 <tr>
                   <th style="width:95px">FECHA</th>
@@ -1157,14 +1160,22 @@ export class ModalManager {
         onKeyDown: (e) => {
           if (e.key === 'ArrowDown' && rows.length > 0) {
             e.preventDefault();
-            selectedIdx = Math.min(rows.length - 1, selectedIdx + 1);
-            render();
+            moveSelection(selectedIdx + 1);
             return true;
           }
           if (e.key === 'ArrowUp' && rows.length > 0) {
             e.preventDefault();
-            selectedIdx = Math.max(0, selectedIdx - 1);
-            render();
+            moveSelection(selectedIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx + 12);
+            return true;
+          }
+          if (e.key === 'PageUp' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx - 12);
             return true;
           }
           if (e.key === 'Enter' && customer && rows[selectedIdx]) {
@@ -1175,6 +1186,7 @@ export class ModalManager {
           return false;
         },
         onAfterClose: () => {
+          if (vtable) vtable.destroy();
           if (onAfterClose) onAfterClose();
           if (!resolved) {
             resolved = true;
@@ -1184,12 +1196,24 @@ export class ModalManager {
       });
 
       const tbody = modal.backdrop.querySelector('#hist-sales-tbody');
-      render();
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      vtable = createVirtualTable({
+        tableWrap,
+        tbody,
+        colCount: 7,
+        rowHeight: 27,
+        overscan: 8,
+        buildRowHtml,
+      });
+      vtable.setData(
+        rows,
+        selectedIdx,
+        `No hay ventas anteriores registradas${customer ? ` para ${escHtml(customer.name)}` : ''}.`
+      );
       tbody.addEventListener('click', (e) => {
         const tr = e.target.closest('tr[data-idx]');
         if (!tr) return;
-        selectedIdx = Number(tr.dataset.idx);
-        render();
+        moveSelection(Number(tr.dataset.idx));
       });
       if (customer) {
         tbody.addEventListener('dblclick', (e) => {
@@ -1207,13 +1231,35 @@ export class ModalManager {
   async openProductPurchaseHistory(product, onAfterClose = null) {
     const rows = await this.odoo.getProductPurchaseHistory(product.id);
     return new Promise((resolve) => {
+      let selectedIdx = 0;
+      let vtable = null;
+
+      const buildRowHtml = (r, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td>${escHtml(r.date)}</td>
+          <td><strong>${escHtml(r.docNum)}</strong></td>
+          <td title="${escHtml(r.supplier)}">${escHtml(r.supplier)}</td>
+          <td class="num">${formatMoney(r.qty)}</td>
+          <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
+          <td class="num">${formatMoney(r.discount)}%</td>
+        </tr>`;
+
+      const moveSelection = (nextIdx) => {
+        if (rows.length === 0) return;
+        const clamped = Math.max(0, Math.min(rows.length - 1, nextIdx));
+        if (clamped === selectedIdx) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = clamped;
+        vtable.setSelected(prevIdx, selectedIdx);
+      };
+
       const modal = this.createModal({
         id: 'product-purchase-history',
         title: `Histórico de compras: ${product.code} — ${product.name}`,
         size: 'lg',
         bodyHtml: `
           <div class="lookup-table-wrap" style="height:280px">
-            <table class="lookup-table">
+            <table class="lookup-table virtual">
               <thead>
                 <tr>
                   <th style="width:100px">FECHA</th>
@@ -1224,33 +1270,38 @@ export class ModalManager {
                   <th class="num" style="width:75px">DTO.%</th>
                 </tr>
               </thead>
-              <tbody>
-                ${
-                  rows.length === 0
-                    ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">Sin compras anteriores registradas.</td></tr>`
-                    : rows
-                        .map(
-                          (r) => `
-                      <tr>
-                        <td>${escHtml(r.date)}</td>
-                        <td><strong>${escHtml(r.docNum)}</strong></td>
-                        <td>${escHtml(r.supplier)}</td>
-                        <td class="num">${formatMoney(r.qty)}</td>
-                        <td class="num"><strong>${formatMoney(r.price)} €</strong></td>
-                        <td class="num">${formatMoney(r.discount)}%</td>
-                      </tr>`
-                        )
-                        .join('')
-                }
-              </tbody>
+              <tbody id="hist-purch-tbody"></tbody>
             </table>
           </div>
         `,
         footerHtml: `
-          <div class="modal-hints"><span><kbd>Esc</kbd> Volver a consulta de artículos</span></div>
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            <span><kbd>Esc</kbd> Volver a consulta de artículos</span>
+          </div>
           <button type="button" class="btn" id="btn-pch-close">Cerrar (Esc)</button>
         `,
         onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx + 1);
+            return true;
+          }
+          if (e.key === 'ArrowUp' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx + 12);
+            return true;
+          }
+          if (e.key === 'PageUp' && rows.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx - 12);
+            return true;
+          }
           if (e.key === 'Enter') {
             e.preventDefault();
             modal.close();
@@ -1259,9 +1310,27 @@ export class ModalManager {
           return false;
         },
         onAfterClose: () => {
+          if (vtable) vtable.destroy();
           if (onAfterClose) onAfterClose();
           resolve();
         },
+      });
+
+      const tbody = modal.backdrop.querySelector('#hist-purch-tbody');
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      vtable = createVirtualTable({
+        tableWrap,
+        tbody,
+        colCount: 6,
+        rowHeight: 27,
+        overscan: 8,
+        buildRowHtml,
+      });
+      vtable.setData(rows, selectedIdx, 'Sin compras anteriores registradas.');
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
       });
       modal.backdrop.querySelector('#btn-pch-close').addEventListener('click', () => modal.close());
     });
@@ -1651,29 +1720,32 @@ export class ModalManager {
     return new Promise((resolve) => {
       let selectedIdx = 0;
       let resolved = false;
+      let vtable = null;
+
       const done = (val) => {
         if (resolved) return;
         resolved = true;
+        if (vtable) vtable.destroy();
         modal.close();
         resolve(val);
       };
 
-      const render = () => {
-        tbody.innerHTML =
-          docs.length === 0
-            ? `<tr><td colspan="5" style="text-align:center;padding:24px;color:#64748b">Todavía no hay documentos guardados en esta sesión.</td></tr>`
-            : docs
-                .map(
-                  (d, i) => `
-              <tr class="${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
-                <td><strong>${escHtml(d.ref)}</strong></td>
-                <td>${escHtml(d.typeLabel)}</td>
-                <td>${escHtml(d.date)}</td>
-                <td>${escHtml(d.customer?.name || '—')}</td>
-                <td class="num"><strong>${formatMoney(d.totals?.grandTotal || 0)} €</strong></td>
-              </tr>`
-                )
-                .join('');
+      const buildRowHtml = (d, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td><strong>${escHtml(d.ref)}</strong></td>
+          <td>${escHtml(d.typeLabel)}</td>
+          <td>${escHtml(d.date)}</td>
+          <td title="${escHtml(d.customer?.name || '—')}">${escHtml(d.customer?.name || '—')}</td>
+          <td class="num"><strong>${formatMoney(d.totals?.grandTotal || 0)} €</strong></td>
+        </tr>`;
+
+      const moveSelection = (nextIdx) => {
+        if (docs.length === 0) return;
+        const clamped = Math.max(0, Math.min(docs.length - 1, nextIdx));
+        if (clamped === selectedIdx) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = clamped;
+        vtable.setSelected(prevIdx, selectedIdx);
       };
 
       const modal = this.createModal({
@@ -1682,7 +1754,7 @@ export class ModalManager {
         size: 'lg',
         bodyHtml: `
           <div class="lookup-table-wrap" style="height:310px">
-            <table class="lookup-table">
+            <table class="lookup-table virtual">
               <thead>
                 <tr>
                   <th style="width:140px">NÚMERO</th>
@@ -1710,14 +1782,22 @@ export class ModalManager {
         onKeyDown: (e) => {
           if (e.key === 'ArrowDown' && docs.length > 0) {
             e.preventDefault();
-            selectedIdx = Math.min(docs.length - 1, selectedIdx + 1);
-            render();
+            moveSelection(selectedIdx + 1);
             return true;
           }
           if (e.key === 'ArrowUp' && docs.length > 0) {
             e.preventDefault();
-            selectedIdx = Math.max(0, selectedIdx - 1);
-            render();
+            moveSelection(selectedIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown' && docs.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx + 12);
+            return true;
+          }
+          if (e.key === 'PageUp' && docs.length > 0) {
+            e.preventDefault();
+            moveSelection(selectedIdx - 12);
             return true;
           }
           if (e.key === 'Enter' && docs[selectedIdx]) {
@@ -1728,6 +1808,7 @@ export class ModalManager {
           return false;
         },
         onAfterClose: () => {
+          if (vtable) vtable.destroy();
           if (!resolved) {
             resolved = true;
             resolve(null);
@@ -1736,13 +1817,24 @@ export class ModalManager {
       });
 
       const tbody = modal.backdrop.querySelector('#sdocs-tbody');
-      render();
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      vtable = createVirtualTable({
+        tableWrap,
+        tbody,
+        colCount: 5,
+        rowHeight: 27,
+        overscan: 8,
+        buildRowHtml,
+      });
+      vtable.setData(docs, selectedIdx, 'Todavía no hay documentos guardados en esta sesión.');
       tbody.addEventListener('click', (e) => {
         const tr = e.target.closest('tr[data-idx]');
-        if (tr) {
-          selectedIdx = Number(tr.dataset.idx);
-          render();
-        }
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
+      });
+      tbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (tr) done(docs[Number(tr.dataset.idx)]);
       });
       const prnBtn = modal.backdrop.querySelector('#btn-sdocs-print');
       if (prnBtn) prnBtn.addEventListener('click', () => done(docs[selectedIdx]));
