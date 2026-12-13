@@ -406,20 +406,27 @@ function focusCurrentCell() {
   focusCell(doc.activeLineIndex, doc.activeField || 'code');
 }
 
+function getTariffForCustomer(product, customer) {
+  if (!customer || customer.pricelistId == null || !product.tariffs || product.tariffs.length === 0) {
+    return null;
+  }
+  return product.tariffs.find((t) => String(t.id) === String(customer.pricelistId)) || null;
+}
+
 function getPriceForCustomer(product, customer) {
-  if (!customer || !product.tariffs || product.tariffs.length === 0) return product.price;
-  const match = product.tariffs.find((t) => t.id === customer.pricelistId);
+  const match = getTariffForCustomer(product, customer);
   return match ? match.price : product.price;
 }
 
 function applyProductToLine(row, product) {
   const line = doc.lines[row];
+  const matchedTariff = getTariffForCustomer(product, doc.customer);
   line.productId = product.id;
   line.code = product.code;
   line.description = product.name;
   line.qty = line.qty > 0 ? line.qty : 1;
-  line.price = getPriceForCustomer(product, doc.customer);
-  line.discount = 0;
+  line.price = matchedTariff ? matchedTariff.price : product.price;
+  line.discount = matchedTariff?.lineDiscount || 0;
   line.taxRate = product.taxRate ?? 21;
   line.codimpuesto = product.codimpuesto || null;
   line.cost = Number(product.cost || 0);

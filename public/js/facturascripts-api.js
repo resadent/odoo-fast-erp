@@ -157,7 +157,7 @@ export class FacturaScriptsAdapter {
     return apiMsg ? `FacturaScripts HTTP ${status}: ${apiMsg}` : `FacturaScripts HTTP ${status}: ${rawText || 'Error de conexión'}`;
   }
 
-  async fetchAll(endpoint, extraQuery = {}, idField = null, batchSize = 500) {
+  async fetchAll(endpoint, extraQuery = {}, idField = null, batchSize = 1000) {
     const all = [];
     const seen = new Set();
     let offset = 0;
@@ -242,22 +242,31 @@ export class FacturaScriptsAdapter {
   }
 
   async loadPaymentMethods() {
+    let fps = null;
     try {
-      const fps = await this.request('GET', 'formaspagos', { query: { limit: 100 } });
-      if (Array.isArray(fps) && fps.length > 0) {
-        this.client.cachedPaymentMethods = fps.map((fp, idx) => {
-          const paid = toBool(fp.pagado);
+      fps = await this.request('GET', 'formapagos', { query: { limit: 100 } });
+    } catch {
+      try {
+        fps = await this.request('GET', 'formaspagos', { query: { limit: 100 } });
+      } catch {}
+    }
+    if (Array.isArray(fps) && fps.length > 0) {
+      this.client.cachedPaymentMethods = fps
+        .filter((fp) => fp.activa === undefined || toBool(fp.activa))
+        .map((fp, idx) => {
+          const isCredit =
+            Number(fp.plazovencimiento || 0) > 0 ||
+            /cred|pend|pagar|giro|recib/i.test(`${fp.codpago} ${fp.descripcion || ''}`);
           return {
             id: fp.codpago,
             codpago: fp.codpago,
             code: fp.codpago || String(idx).padStart(3, '0'),
             name: fp.descripcion || fp.codpago,
-            type: paid ? 'cash' : 'credit',
-            pagado: paid,
+            type: isCredit ? 'credit' : 'cash',
+            pagado: toBool(fp.pagado),
           };
         });
-      }
-    } catch {}
+    }
   }
 
   async loadTarifas() {
@@ -265,8 +274,8 @@ export class FacturaScriptsAdapter {
       const list = await this.request('GET', 'tarifas', { query: { limit: 100 } });
       this.cachedTarifas = Array.isArray(list) ? list : [];
       this.client.cachedPricelists = this.cachedTarifas.map((t) => ({
-        id: t.codtarifa,
-        name: t.nombre || t.codtarifa,
+        id: String(t.codtarifa),
+        name: t.nombre || String(t.codtarifa),
       }));
     } catch {
       this.cachedTarifas = [];
@@ -346,38 +355,68 @@ export class FacturaScriptsAdapter {
     if (this.client._customersPromise && !forceRefresh) return this.client._customersPromise;
 
     this.client._customersPromise = (async () => {
-      const raw = await this.fetchAll('clientes', { 'sort[nombre]': 'ASC' }, 'codcliente');
-      const tarifaNames = new Map(this.client.cachedPricelists.map((t) => [t.id, t.name]));
+      const [raw, contacts] = await Promise.all([
+        this.fetchAll('clientes', { 'sort[nombre]': 'ASC' }, 'codcliente', 1000),
+        this.fetchAll('contactos', {}, 'idcontacto', 1000).catch(() => []),
+      ]);
+
+      const contactById = new Map();
+      const contactByCliente = new Map();
+      for (const ct of Array.isArray(contacts) ? contacts : []) {
+        if (ct.idcontacto !== undefined && ct.idcontacto !== null) {
+          contactById.set(Number(ct.idcontacto), ct);
+        }
+        if (ct.codcliente !== undefined && ct.codcliente !== null && String(ct.codcliente).trim() !== '') {
+          const cliKey = String(ct.codcliente);
+          const prev = contactByCliente.get(cliKey);
+          const hasLoc = Boolean((ct.ciudad || '').trim() || (ct.direccion || '').trim());
+          const prevHasLoc = Boolean((prev?.ciudad || '').trim() || (prev?.direccion || '').trim());
+          if (!prev || (hasLoc && !prevHasLoc)) {
+            contactByCliente.set(cliKey, ct);
+          }
+        }
+      }
+
+      const tarifaNames = new Map(this.client.cachedPricelists.map((t) => [String(t.id), t.name]));
       const payNames = new Map((this.client.cachedPaymentMethods || []).map((p) => [p.codpago, p.name]));
 
       this.client.cachedCustomers = raw
         .filter((c) => !toBool(c.debaja))
-        .map((c) => ({
-          id: c.codcliente,
-          codcliente: c.codcliente,
-          code: c.codcliente || '',
-          name: c.razonsocial || c.nombre || '',
-          commercialName: c.nombre || c.razonsocial || '',
-          vat: c.cifnif || '',
-          address: '',
-          city: '',
-          zip: '',
-          province: '',
-          phone: c.telefono1 || c.telefono2 || '',
-          email: c.email || '',
-          pricelistId: c.codtarifa || null,
-          pricelistName: (c.codtarifa && tarifaNames.get(c.codtarifa)) || c.codtarifa || 'Tarifa General',
-          discount: 0,
-          earlyPayDiscount: 0,
-          paymentTerm: (c.codpago && payNames.get(c.codpago)) || c.codpago || 'Contado',
-          codpago: c.codpago || '',
-          balance: Number(c.riesgoalcanzado || 0),
-          pendingDeliveryTotal: 0,
-          pendingDeliveryCount: 0,
-          lastDeliveryDate: '-',
-          notes: (c.observaciones || '').trim(),
-          active: true,
-        }));
+        .map((c) => {
+          const ct =
+            (c.idcontactofact && contactById.get(Number(c.idcontactofact))) ||
+            (c.idcontactoenv && contactById.get(Number(c.idcontactoenv))) ||
+            contactByCliente.get(String(c.codcliente)) ||
+            null;
+          const tariffId = c.codtarifa != null && String(c.codtarifa).trim() !== '' ? String(c.codtarifa) : null;
+
+          return {
+            id: c.codcliente,
+            codcliente: c.codcliente,
+            code: c.codcliente || '',
+            name: c.razonsocial || c.nombre || '',
+            commercialName: c.nombre || c.razonsocial || '',
+            vat: c.cifnif || '',
+            address: ct?.direccion || '',
+            city: ct?.ciudad || '',
+            zip: ct?.codpostal || '',
+            province: ct?.provincia || '',
+            phone: c.telefono1 || c.telefono2 || ct?.telefono1 || ct?.telefono2 || '',
+            email: c.email || ct?.email || '',
+            pricelistId: tariffId,
+            pricelistName: (tariffId && tarifaNames.get(tariffId)) || tariffId || 'Tarifa General',
+            discount: 0,
+            earlyPayDiscount: 0,
+            paymentTerm: (c.codpago && payNames.get(c.codpago)) || c.codpago || 'Contado',
+            codpago: c.codpago || '',
+            balance: Number(c.riesgoalcanzado || 0),
+            pendingDeliveryTotal: 0,
+            pendingDeliveryCount: 0,
+            lastDeliveryDate: '-',
+            notes: (c.observaciones || '').trim(),
+            active: true,
+          };
+        });
 
       return this.client.cachedCustomers;
     })().finally(() => {
@@ -453,11 +492,14 @@ export class FacturaScriptsAdapter {
     }
     price = Math.max(0, Math.round(price * 10000) / 10000);
     const dto = basePrice > 0 && price <= basePrice ? ((basePrice - price) / basePrice) * 100 : 0;
+    const margen = cost > 0 ? ((price - cost) / cost) * 100 : null;
     return {
-      id: tarifa.codtarifa,
-      name: tarifa.nombre || tarifa.codtarifa,
+      id: String(tarifa.codtarifa),
+      name: tarifa.nombre || String(tarifa.codtarifa),
       dto: Number(dto.toFixed(2)),
-      price: Number(price.toFixed(2)),
+      lineDiscount: 0,
+      margen: margen !== null ? Number(margen.toFixed(2)) : null,
+      price: Number(price.toFixed(4)),
     };
   }
 
@@ -466,9 +508,10 @@ export class FacturaScriptsAdapter {
     if (this.client._productsPromise && !forceRefresh) return this.client._productsPromise;
 
     this.client._productsPromise = (async () => {
-      const [productsRaw, variantsRaw] = await Promise.all([
-        this.fetchAll('productos', { 'sort[referencia]': 'ASC' }, 'idproducto'),
-        this.fetchAll('variantes', {}, 'idvariante').catch(() => []),
+      const [productsRaw, variantsRaw, prodTarifasRaw] = await Promise.all([
+        this.fetchAll('productos', { 'sort[referencia]': 'ASC' }, 'idproducto', 1000),
+        this.fetchAll('variantes', {}, 'idvariante', 1000).catch(() => []),
+        this.fetchAll('productotarifas', {}, 'id', 2000).catch(() => []),
       ]);
 
       const variantsByProduct = new Map();
@@ -478,6 +521,27 @@ export class FacturaScriptsAdapter {
         if (!variantsByProduct.has(pid)) variantsByProduct.set(pid, []);
         variantsByProduct.get(pid).push(v);
       }
+
+      const ptByRef = new Map();
+      const ptByProdId = new Map();
+      for (const pt of Array.isArray(prodTarifasRaw) ? prodTarifasRaw : []) {
+        const tarCode = pt?.codtarifa != null ? String(pt.codtarifa) : '';
+        if (!tarCode) continue;
+        const refKey = String(pt.referencia || '').trim();
+        if (refKey) {
+          if (!ptByRef.has(refKey)) ptByRef.set(refKey, new Map());
+          ptByRef.get(refKey).set(tarCode, pt);
+        }
+        if (pt.idproducto !== undefined && pt.idproducto !== null) {
+          const pid = Number(pt.idproducto);
+          if (!ptByProdId.has(pid)) ptByProdId.set(pid, new Map());
+          ptByProdId.get(pid).set(tarCode, pt);
+        }
+      }
+
+      const tarifaNameById = new Map(
+        this.cachedTarifas.map((t) => [String(t.codtarifa), t.nombre || String(t.codtarifa)])
+      );
 
       const mapped = [];
       for (const p of productsRaw) {
@@ -494,10 +558,48 @@ export class FacturaScriptsAdapter {
           const ref = (v?.referencia || p.referencia || String(p.idproducto)).trim();
           const basePrice = Number(v?.precio ?? p.precio ?? 0);
           const cost = Number(v?.coste ?? 0);
-          const tariffs =
-            this.cachedTarifas.length > 0
-              ? this.cachedTarifas.map((t) => this.computeTariffPrice(t, basePrice, cost))
-              : [{ id: 'STD', name: 'Tarifa General', dto: 0, price: basePrice }];
+          const refPtMap = ptByRef.get(ref);
+          const pidPtMap = ptByProdId.get(Number(p.idproducto));
+
+          const seenTarIds = new Set();
+          const tariffs = [];
+
+          const buildPtEntry = (tarCode, pt) => {
+            const price = Math.round(Number(pt.precio ?? basePrice) * 10000) / 10000;
+            const dtopor = Number(pt.dtopor || 0);
+            const margen =
+              pt.margen !== null && pt.margen !== undefined ? Number(pt.margen) : null;
+            return {
+              id: tarCode,
+              name: tarifaNameById.get(tarCode) || `Tarifa ${tarCode}`,
+              dto: Number(dtopor.toFixed(2)),
+              lineDiscount: Number(dtopor.toFixed(2)),
+              margen,
+              price,
+            };
+          };
+
+          if (this.cachedTarifas.length > 0) {
+            for (const t of this.cachedTarifas) {
+              const tarCode = String(t.codtarifa);
+              seenTarIds.add(tarCode);
+              const pt = refPtMap?.get(tarCode) || pidPtMap?.get(tarCode);
+              tariffs.push(pt ? buildPtEntry(tarCode, pt) : this.computeTariffPrice(t, basePrice, cost));
+            }
+          }
+
+          const extraPtMap = refPtMap || pidPtMap;
+          if (extraPtMap) {
+            for (const [tarCode, pt] of extraPtMap.entries()) {
+              if (!seenTarIds.has(tarCode)) {
+                tariffs.push(buildPtEntry(tarCode, pt));
+              }
+            }
+          }
+
+          if (tariffs.length === 0) {
+            tariffs.push({ id: 'STD', name: 'Tarifa General', dto: 0, lineDiscount: 0, margen: null, price: basePrice });
+          }
 
           mapped.push({
             id: ref,

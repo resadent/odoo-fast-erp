@@ -803,30 +803,38 @@ export class ModalManager {
             </div>
           </div>
           <div class="detail-card">
-            <h4>Tarifas de Venta (product.pricelist)</h4>
-            <table class="mini-table">
-              <thead>
-                <tr>
-                  <th>TARIFA</th>
-                  <th class="num">% DTO</th>
-                  <th class="num">PVP SIN IVA</th>
-                  <th class="num">PVP CON IVA</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${(p.tariffs || [])
-                  .map(
-                    (t) => `
-                  <tr>
-                    <td><strong>${escHtml(t.name)}</strong></td>
-                    <td class="num">${formatMoney(t.dto)}%</td>
-                    <td class="num"><strong>${formatMoney(t.price)} €</strong></td>
-                    <td class="num">${formatMoney(t.price * (1 + (p.taxRate || 21) / 100))} €</td>
-                  </tr>`
-                  )
-                  .join('')}
-              </tbody>
-            </table>
+            <h4>Tarifas de Venta (${this.odoo.isFacturaScripts() ? 'FacturaScripts' : 'product.pricelist'})</h4>
+            ${(() => {
+              const tariffs = p.tariffs || [];
+              const hasMarginCol = tariffs.some((t) => t.margen !== null && t.margen !== undefined);
+              return `
+                <table class="mini-table">
+                  <thead>
+                    <tr>
+                      <th>TARIFA</th>
+                      ${hasMarginCol ? '<th class="num">% MARGEN</th>' : ''}
+                      <th class="num">% DTO</th>
+                      <th class="num">PVP SIN IVA</th>
+                      <th class="num">PVP CON IVA</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${tariffs
+                      .map((t) => {
+                        const netPrice = t.price * (1 - (Number(t.lineDiscount) || 0) / 100);
+                        return `
+                      <tr>
+                        <td><strong>${escHtml(t.name)}</strong></td>
+                        ${hasMarginCol ? `<td class="num">${t.margen !== null && t.margen !== undefined ? `${formatMoney(t.margen)}%` : '—'}</td>` : ''}
+                        <td class="num">${formatMoney(t.dto)}%</td>
+                        <td class="num"><strong>${formatMoney(t.price)} €</strong></td>
+                        <td class="num">${formatMoney(netPrice * (1 + (p.taxRate || 21) / 100))} €</td>
+                      </tr>`;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>`;
+            })()}
           </div>
         `;
       };
