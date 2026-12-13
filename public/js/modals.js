@@ -1805,7 +1805,7 @@ export class ModalManager {
           emitBtn.textContent = 'Reintentar (F5)';
           if (draftBanner) {
             const errSpan = draftBanner.querySelector('span');
-            if (errSpan) errSpan.textContent = `✘ Error: ${err.message}`;
+            if (errSpan) errSpan.textContent = `✘ Error: ${err?.message || String(err)}`;
           }
         }
       };
@@ -2031,7 +2031,7 @@ export class ModalManager {
         } catch (err) {
           emitBtn.disabled = false;
           statusEl.style.color = '#dc2626';
-          statusEl.textContent = `✘ Error al emitir ${d.ref}: ${err.message}`;
+          statusEl.textContent = `✘ Error al emitir ${d.ref}: ${err?.message || String(err)}`;
         }
       };
 
@@ -2336,7 +2336,7 @@ export class ModalManager {
           }
         } catch (err) {
           statusEl.style.color = '#dc2626';
-          statusEl.textContent = `✘ No se pudo consultar ${url}: ${err.message}`;
+          statusEl.textContent = `✘ No se pudo consultar ${url}: ${err?.message || String(err)}`;
         }
       });
 
@@ -2367,7 +2367,7 @@ export class ModalManager {
           }
         } catch (err) {
           statusEl.style.color = '#dc2626';
-          statusEl.textContent = `✘ Error: ${err.message}`;
+          statusEl.textContent = `✘ Error: ${err?.message || String(err)}`;
         }
       };
 

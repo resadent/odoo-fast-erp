@@ -23,6 +23,11 @@ function toBool(v) {
   return s === '1' || s === 'true' || s === 'yes' || s === 'si';
 }
 
+function toError(err) {
+  if (err instanceof Error) return err;
+  return new Error(typeof err === 'string' ? err : err?.message || String(err));
+}
+
 export class FacturaScriptsAdapter {
   constructor(client) {
     this.client = client;
@@ -58,14 +63,18 @@ export class FacturaScriptsAdapter {
     const apiKey = String(cfg.fsApiKey || '').trim();
 
     if (this.client.isTauri()) {
-      return window.__TAURI__.core.invoke('facturascripts_request', {
-        fsUrl: base,
-        method: httpMethod,
-        endpoint: cleanEndpoint,
-        apiKey,
-        query: query || null,
-        form: form || null,
-      });
+      try {
+        return await window.__TAURI__.core.invoke('facturascripts_request', {
+          fsUrl: base,
+          method: httpMethod,
+          endpoint: cleanEndpoint,
+          apiKey,
+          query: query || null,
+          form: form || null,
+        });
+      } catch (err) {
+        throw toError(err);
+      }
     }
 
     if (cfg.useProxy !== false) {
@@ -465,13 +474,17 @@ export class FacturaScriptsAdapter {
     };
 
     if (this.client.isTauri()) {
-      const res = await window.__TAURI__.core.invoke('facturascripts_export_pdf', {
-        fsUrl: base,
-        endpoint,
-        apiKey,
-        query,
-      });
-      return decodeBase64Pdf(res?.base64, res?.contentType);
+      try {
+        const res = await window.__TAURI__.core.invoke('facturascripts_export_pdf', {
+          fsUrl: base,
+          endpoint,
+          apiKey,
+          query,
+        });
+        return decodeBase64Pdf(res?.base64, res?.contentType);
+      } catch (err) {
+        throw toError(err);
+      }
     }
 
     if (cfg.useProxy !== false) {
@@ -1058,9 +1071,8 @@ export class FacturaScriptsAdapter {
         paymentInfo.method?.type !== 'credit' &&
         Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01;
       form.pagada = isPaid ? 1 : 0;
-      if (shouldAutoEmit && this.invoiceEmitStateId) {
-        form.idestado = this.invoiceEmitStateId;
-      }
+      // No enviar idestado en crearFacturaCliente: FacturaScripts rechaza añadir líneas si el estado no es editable.
+      // La emisión (Boceto -> Emitida) se realiza justo tras crear el documento.
     }
 
     const res = await this.request('POST', endpoint, { form });

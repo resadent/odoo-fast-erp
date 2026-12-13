@@ -127,10 +127,19 @@ export class OdooClient {
     return typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke);
   }
 
+  async invokeTauri(cmd, args) {
+    try {
+      return await window.__TAURI__.core.invoke(cmd, args);
+    } catch (err) {
+      if (err instanceof Error) throw err;
+      throw new Error(typeof err === 'string' ? err : err?.message || String(err));
+    }
+  }
+
   async rawRpc(service, method, args) {
     // Dentro de Tauri: llamada nativa directa en Rust (sin proxy local ni CORS)
     if (this.isTauri()) {
-      return window.__TAURI__.core.invoke('odoo_jsonrpc', {
+      return this.invokeTauri('odoo_jsonrpc', {
         odooUrl: this.config.odooUrl,
         service,
         method,
@@ -175,7 +184,7 @@ export class OdooClient {
   // Llamada nativa API JSON-2 de Odoo 19 (/json/2/<model>/<method>)
   async rawJson2(model, method, body = {}) {
     if (this.isTauri()) {
-      return window.__TAURI__.core.invoke('odoo_json2', {
+      return this.invokeTauri('odoo_json2', {
         odooUrl: this.config.odooUrl,
         db: this.config.db,
         apiKey: this.config.apiKey,

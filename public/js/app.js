@@ -151,7 +151,7 @@ async function initNewDocument(docType, openSelectorFirst = false) {
         customers.find((c) => c.code === odoo.config.defaultCustomerCode) || customers[0] || null;
     }
   } catch (err) {
-    showToast(`Aviso cargando clientes: ${err.message}`, 'warn');
+    showToast(`Aviso cargando clientes: ${err?.message || String(err)}`, 'warn');
   }
 
   const nextNum = odoo.getNextDemoNumber(chosenType.id);
@@ -740,7 +740,7 @@ async function finalizeDocumentFlow() {
       await initNewDocument(doc.type, true);
     }
   } catch (err) {
-    showToast(`Error guardando documento: ${err.message}`, 'error');
+    showToast(`Error guardando documento: ${err?.message || String(err)}`, 'error');
     focusCurrentCell();
   }
 }
@@ -758,7 +758,7 @@ async function printFacturaScriptsPdf(typeId, docId, refLabel, formatId = null) 
       filename: `${safeRef}.pdf`,
     });
   } catch (err) {
-    showToast(`Error descargando PDF de FacturaScripts: ${err.message}`, 'error');
+    showToast(`Error descargando PDF de FacturaScripts: ${err?.message || String(err)}`, 'error');
   }
 }
 
@@ -942,7 +942,7 @@ async function configOdooFlow() {
         }
         return;
       } catch (err) {
-        showToast(`Error autenticando en Odoo: ${err.message}`, 'error');
+        showToast(`Error autenticando en Odoo: ${err?.message || String(err)}`, 'error');
       }
     } else if (next.mode === 'facturascripts') {
       try {
@@ -953,7 +953,7 @@ async function configOdooFlow() {
         showToast(`✔ Conectado a ${info.version} (${odoo.companyInfo.name}).`, 'success');
         return;
       } catch (err) {
-        showToast(`Error autenticando en FacturaScripts: ${err.message}`, 'error');
+        showToast(`Error autenticando en FacturaScripts: ${err?.message || String(err)}`, 'error');
       }
     } else {
       await initNewDocument(doc.type, false);
