@@ -93,12 +93,22 @@ function updateConnectionBadge() {
 
   if (odoo.isDemo()) {
     if (dom.brandBadge) dom.brandBadge.textContent = 'DEMO';
-    dom.btnConfigOdoo.classList.remove('live');
+    dom.btnConfigOdoo.classList.remove('live', 'sim');
     dom.btnConfigOdoo.classList.add('demo');
     dom.connLabel.textContent = 'MODO DEMO';
+  } else if (odoo.isSimulation()) {
+    dom.btnConfigOdoo.classList.remove('demo', 'live');
+    dom.btnConfigOdoo.classList.add('sim');
+    if (odoo.isFacturaScripts()) {
+      if (dom.brandBadge) dom.brandBadge.textContent = 'FS·SIM';
+      dom.connLabel.textContent = 'FS · SIMULACIÓN';
+    } else {
+      if (dom.brandBadge) dom.brandBadge.textContent = 'ODOO·SIM';
+      dom.connLabel.textContent = 'ODOO · SIMULACIÓN';
+    }
   } else if (odoo.isFacturaScripts()) {
     if (dom.brandBadge) dom.brandBadge.textContent = 'FS';
-    dom.btnConfigOdoo.classList.remove('demo');
+    dom.btnConfigOdoo.classList.remove('demo', 'sim');
     dom.btnConfigOdoo.classList.add('live');
     let hostLabel = odoo.config.fsUrl || 'FacturaScripts';
     try {
@@ -107,7 +117,7 @@ function updateConnectionBadge() {
     dom.connLabel.textContent = `FS: ${hostLabel}`;
   } else {
     if (dom.brandBadge) dom.brandBadge.textContent = 'ODOO';
-    dom.btnConfigOdoo.classList.remove('demo');
+    dom.btnConfigOdoo.classList.remove('demo', 'sim');
     dom.btnConfigOdoo.classList.add('live');
     dom.connLabel.textContent = `ODOO: ${odoo.config.db}`;
   }
@@ -694,12 +704,24 @@ async function finalizeDocumentFlow() {
     }
   }
 
-  // 3. Guardar en Odoo (o Demo)
+  // 3. Guardar en ERP (o Simulación / Demo)
   const finalTotals = calculateDocumentTotals(doc);
   try {
-    showToast(odoo.isDemo() ? 'Guardando documento...' : 'Enviando documento a Odoo...', 'info');
+    const sendingMsg = odoo.isDemo()
+      ? 'Guardando documento...'
+      : odoo.isSimulation()
+        ? 'Simulando documento (sin escritura en ERP)...'
+        : odoo.isFacturaScripts()
+          ? 'Enviando documento a FacturaScripts...'
+          : 'Enviando documento a Odoo...';
+    showToast(sendingMsg, 'info');
     const saved = await odoo.saveDocument(doc, finalTotals, paymentInfo);
-    showToast(`Documento ${saved.ref} guardado correctamente.`, 'success');
+    showToast(
+      saved.simulated
+        ? `🧪 Simulación ${saved.ref} generada (NO enviada al ERP).`
+        : `Documento ${saved.ref} guardado correctamente.`,
+      saved.simulated ? 'warn' : 'success'
+    );
 
     // 4. Diálogo de impresión
     const printChoice = await modals.openPrintModal(saved, doc.type.isTpv);
@@ -714,7 +736,7 @@ async function finalizeDocumentFlow() {
       await initNewDocument(doc.type, true);
     }
   } catch (err) {
-    showToast(`Error guardando en Odoo: ${err.message}`, 'error');
+    showToast(`Error guardando documento: ${err.message}`, 'error');
     focusCurrentCell();
   }
 }
@@ -725,10 +747,22 @@ function printDocument(record, format = 'a4', unvalued = false) {
   const isTicket = format === 'ticket';
   const lines = record.lines || [];
   const t = record.totals || calculateDocumentTotals(doc);
+  const nonFiscalBannerText = record.simulated
+    ? '*** SIMULACIÓN — SIN VALIDEZ FISCAL ***'
+    : odoo.isDemo()
+      ? '*** MODO DEMO — SIN VALIDEZ FISCAL ***'
+      : '';
+  const ticketBanner = nonFiscalBannerText
+    ? `<div style="text-align:center;font-weight:800;font-size:11px;border:1px dashed #000;padding:3px;margin:4px 0">${nonFiscalBannerText}</div>`
+    : '';
+  const a4Banner = nonFiscalBannerText
+    ? `<div style="text-align:center;font-weight:800;font-size:12px;background:#fef3c7;border:2px dashed #b45309;color:#92400e;padding:6px;margin-bottom:10px">${nonFiscalBannerText}</div>`
+    : '';
 
   if (isTicket) {
     dom.printArea.innerHTML = `
       <div class="print-ticket">
+        ${ticketBanner}
         <div style="text-align:center;border-bottom:1px dashed #000;padding-bottom:6px;margin-bottom:6px">
           <div style="font-size:14px;font-weight:800">${c.name}</div>
           <div>CIF: ${c.vat}</div>
@@ -766,12 +800,14 @@ function printDocument(record, format = 'a4', unvalued = false) {
           }
         </div>`
         }
-        <div style="text-align:center;margin-top:10px;font-size:10px">Gracias por su compra · Odoo FastERP</div>
+        <div style="text-align:center;margin-top:10px;font-size:10px">Gracias por su compra · FastERP</div>
+        ${ticketBanner}
       </div>
     `;
   } else {
     dom.printArea.innerHTML = `
       <div class="print-a4">
+        ${a4Banner}
         <div style="display:flex;justify-content:space-between;border-bottom:2px solid #0a1f36;padding-bottom:10px;margin-bottom:14px">
           <div>
             <div style="font-size:18px;font-weight:800;color:#0a1f36">${c.name}</div>
@@ -828,6 +864,7 @@ function printDocument(record, format = 'a4', unvalued = false) {
           </table>
         </div>`
         }
+        ${a4Banner ? `<div style="margin-top:16px">${a4Banner}</div>` : ''}
       </div>
     `;
   }

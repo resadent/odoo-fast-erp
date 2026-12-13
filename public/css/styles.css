@@ -161,6 +161,11 @@ kbd {
   background: rgba(22, 163, 74, 0.28);
 }
 
+.conn-badge.sim {
+  border-color: var(--amber-500);
+  background: rgba(217, 119, 6, 0.34);
+}
+
 .conn-dot {
   width: 8px;
   height: 8px;
@@ -171,6 +176,11 @@ kbd {
 .conn-badge.live .conn-dot {
   background: #4ade80;
   box-shadow: 0 0 6px #4ade80;
+}
+
+.conn-badge.sim .conn-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 6px #fbbf24;
 }
 
 .top-btn {

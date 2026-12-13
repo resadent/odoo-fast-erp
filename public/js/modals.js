@@ -1657,12 +1657,18 @@ export class ModalManager {
 
       const modal = this.createModal({
         id: 'print-modal',
-        title: `Documento guardado: ${savedResult.ref} — Imprimir`,
+        title: `${savedResult.simulated ? 'Simulación' : 'Documento guardado'}: ${savedResult.ref} — Imprimir`,
         size: 'sm',
         bodyHtml: `
-          <div style="margin-bottom:10px;padding:8px;background:#dcfce7;border:1px solid #16a34a;border-radius:4px;color:#14532d;font-weight:700">
-            ✔ Grabado correctamente en ${escHtml(savedResult.model)} (${escHtml(savedResult.ref)})
-          </div>
+          ${
+            savedResult.simulated
+              ? `<div style="margin-bottom:10px;padding:8px;background:#fef3c7;border:1px solid #d97706;border-radius:4px;color:#92400e;font-weight:700">
+                  🧪 Simulado en local (${escHtml(savedResult.model)}) — SIN escritura en el ERP
+                </div>`
+              : `<div style="margin-bottom:10px;padding:8px;background:#dcfce7;border:1px solid #16a34a;border-radius:4px;color:#14532d;font-weight:700">
+                  ✔ Grabado correctamente en ${escHtml(savedResult.model)} (${escHtml(savedResult.ref)})
+                </div>`
+          }
           <div class="form-grid">
             <div class="form-field full">
               <label>Formato de salida</label>
@@ -2025,6 +2031,12 @@ export class ModalManager {
                 Mostrar indicador visual de teclas
               </label>
             </div>
+            <div class="form-field full cfg-live-only" style="background:#fffbeb;border:1px solid #fcd34d;padding:7px 9px;border-radius:4px">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#92400e;font-weight:700">
+                <input type="checkbox" id="cfg-simulation" ${cfg.simulationMode ? 'checked' : ''} />
+                Modo Simulación (Solo Lectura — lee datos reales del ERP pero NO guarda facturas ni modifica stock)
+              </label>
+            </div>
             <div class="form-field full cfg-odoo-only" style="background:#f0f9ff;border:1px solid #bae6fd;padding:7px 9px;border-radius:4px;font-size:11.5px;color:#0f2d4d">
               <strong>Modo Sin VeriFactu (hasta 2028):</strong> Las facturas y facturas simplificadas se publican como <code>account.move</code> estándar en Odoo sin envío automático a la AEAT. Al probar la conexión comprobamos si algún módulo VeriFactu está instalado.
             </div>
@@ -2062,11 +2074,15 @@ export class ModalManager {
         const mode = modeSel.value;
         const showOdoo = mode === 'odoo';
         const showFs = mode === 'facturascripts';
+        const showLive = showOdoo || showFs;
         modal.backdrop.querySelectorAll('.cfg-odoo-only').forEach((el) => {
           el.classList.toggle('hidden', !showOdoo);
         });
         modal.backdrop.querySelectorAll('.cfg-fs-only').forEach((el) => {
           el.classList.toggle('hidden', !showFs);
+        });
+        modal.backdrop.querySelectorAll('.cfg-live-only').forEach((el) => {
+          el.classList.toggle('hidden', !showLive);
         });
       };
       modeSel.addEventListener('change', toggleModeFields);
@@ -2084,6 +2100,7 @@ export class ModalManager {
         fsCodAlmacen: modal.backdrop.querySelector('#cfg-fs-almacen').value.trim(),
         fsCodSerie: modal.backdrop.querySelector('#cfg-fs-serie').value.trim(),
         fsCodSerieSimplified: modal.backdrop.querySelector('#cfg-fs-serie-fs').value.trim(),
+        simulationMode: modal.backdrop.querySelector('#cfg-simulation').checked,
         useProxy: modal.backdrop.querySelector('#cfg-proxy').checked,
         showKeystrokeHud: modal.backdrop.querySelector('#cfg-hud').checked,
       });
@@ -2124,13 +2141,14 @@ export class ModalManager {
         try {
           const res = await this.odoo.authenticate();
           statusEl.style.color = '#15803d';
+          const simSuffix = next.simulationMode ? ' · 🧪 MODO SIMULACIÓN ACTIVO (sin escritura en ERP)' : '';
           if (next.mode === 'facturascripts') {
-            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Almacén: ${this.odoo.fs.resolvedAlmacen || 'Auto'} · Serie: ${this.odoo.fs.resolvedSerie} · Tarifas: ${this.odoo.cachedPricelists.length} · Formas pago: ${this.odoo.getPaymentMethods().length}.`;
+            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Almacén: ${this.odoo.fs.resolvedAlmacen || 'Auto'} · Serie: ${this.odoo.fs.resolvedSerie} · Tarifas: ${this.odoo.cachedPricelists.length} · Formas pago: ${this.odoo.getPaymentMethods().length}.${simSuffix}`;
           } else if (next.mode === 'odoo') {
             const vfMsg = res.verifactu?.installed
               ? ` ⚠️ Aviso: módulo(s) VeriFactu instalados (${res.verifactu.modules.join(', ')}) — revisa Contabilidad → Ajustes para mantenerlo desactivado hasta 2028.`
               : ' ✔ VeriFactu: no instalado (facturación estándar sin AEAT).';
-            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Tarifas: ${this.odoo.cachedPricelists.length} · Métodos pago: ${this.odoo.getPaymentMethods().length}.${vfMsg}`;
+            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Tarifas: ${this.odoo.cachedPricelists.length} · Métodos pago: ${this.odoo.getPaymentMethods().length}.${vfMsg}${simSuffix}`;
           } else {
             statusEl.textContent = '✔ Modo Demo local operativo (sin servidor externo).';
           }

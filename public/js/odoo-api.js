@@ -13,6 +13,8 @@ import { FacturaScriptsAdapter } from './facturascripts-api.js';
 const STORAGE_CONFIG_KEY = 'odoo_fasterp_config_v2';
 const STORAGE_DOCS_KEY = 'odoo_fasterp_demo_docs_v1';
 const STORAGE_SEQ_KEY = 'odoo_fasterp_demo_seq_v1';
+const STORAGE_SIM_DOCS_KEY = 'odoo_fasterp_sim_docs_v1';
+const STORAGE_SIM_SEQ_KEY = 'odoo_fasterp_sim_seq_v1';
 
 export class OdooClient {
   constructor() {
@@ -50,6 +52,7 @@ export class OdooClient {
       fsCodAlmacen: '',
       fsCodSerie: '',
       fsCodSerieSimplified: '',
+      simulationMode: false,
       useProxy: true,
       disableVerifactu: true, // Sin VeriFactu hasta 2028
       defaultCustomerCode: '000001',
@@ -94,6 +97,10 @@ export class OdooClient {
 
   isDemo() {
     return !this.isOdoo() && !this.isFacturaScripts();
+  }
+
+  isSimulation() {
+    return !this.isDemo() && Boolean(this.config.simulationMode);
   }
 
   isTauri() {
@@ -420,26 +427,50 @@ export class OdooClient {
     }
   }
 
-  getNextDemoNumber(docTypeId) {
+  _getSeqNumber(storageKey, docTypeId) {
     let seqs = { invoice: 1425, simplified: 5792, delivery: 860, order: 312, proforma: 89, quotation: 415 };
     try {
-      const saved = localStorage.getItem(STORAGE_SEQ_KEY);
+      const saved = localStorage.getItem(storageKey);
       if (saved) seqs = { ...seqs, ...JSON.parse(saved) };
     } catch {}
     return seqs[docTypeId] || 1;
   }
 
-  incrementDemoNumber(docTypeId) {
+  _incrementSeqNumber(storageKey, docTypeId) {
     let seqs = { invoice: 1425, simplified: 5792, delivery: 860, order: 312, proforma: 89, quotation: 415 };
     try {
-      const saved = localStorage.getItem(STORAGE_SEQ_KEY);
+      const saved = localStorage.getItem(storageKey);
       if (saved) seqs = { ...seqs, ...JSON.parse(saved) };
     } catch {}
     seqs[docTypeId] = (seqs[docTypeId] || 1) + 1;
     try {
-      localStorage.setItem(STORAGE_SEQ_KEY, JSON.stringify(seqs));
+      localStorage.setItem(storageKey, JSON.stringify(seqs));
     } catch {}
     return seqs[docTypeId];
+  }
+
+  getNextDemoNumber(docTypeId) {
+    return this._getSeqNumber(STORAGE_SEQ_KEY, docTypeId);
+  }
+
+  incrementDemoNumber(docTypeId) {
+    return this._incrementSeqNumber(STORAGE_SEQ_KEY, docTypeId);
+  }
+
+  getNextSimNumber(docTypeId) {
+    return this._getSeqNumber(STORAGE_SIM_SEQ_KEY, docTypeId);
+  }
+
+  incrementSimNumber(docTypeId) {
+    return this._incrementSeqNumber(STORAGE_SIM_SEQ_KEY, docTypeId);
+  }
+
+  getSimulatedSavedDocuments() {
+    try {
+      const raw = localStorage.getItem(STORAGE_SIM_DOCS_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
   }
 
   getPaymentMethods() {
@@ -1041,6 +1072,50 @@ export class OdooClient {
       return { id: record.id, ref: docRef, model: `DEMO (${doc.type.odooModel})`, record };
     }
 
+    if (this.isSimulation()) {
+      const validLines = doc.lines.filter((l) => l.productId || l.code || l.description);
+      const num = this.getNextSimNumber(doc.type.id);
+      this.incrementSimNumber(doc.type.id);
+      const docRef = `SIM/${doc.type.label.toUpperCase()}/${String(num).padStart(4, '0')}`;
+      const record = {
+        id: Date.now(),
+        ref: docRef,
+        typeId: doc.type.id,
+        typeLabel: `[SIM] ${doc.type.label}`,
+        date: doc.date,
+        deliveryDate: doc.deliveryDate,
+        customer: doc.customer,
+        lines: validLines,
+        totals,
+        paymentInfo,
+        notes: doc.notes,
+        contact: doc.contact,
+        clientOrderRef: doc.clientOrderRef,
+        shippingAddress: doc.shippingAddress,
+        globalDiscount: doc.globalDiscount,
+        earlyPayDiscount: doc.earlyPayDiscount,
+        shippingCost: doc.shippingCost,
+        savedAt: new Date().toISOString(),
+        simulated: true,
+        odooSynced: false,
+      };
+
+      const docs = this.getSimulatedSavedDocuments();
+      docs.unshift(record);
+      try {
+        localStorage.setItem(STORAGE_SIM_DOCS_KEY, JSON.stringify(docs.slice(0, 100)));
+      } catch {}
+
+      const targetModel = this.isFacturaScripts() ? doc.type.fsModel || doc.type.odooModel : doc.type.odooModel;
+      return {
+        id: record.id,
+        ref: docRef,
+        model: `SIMULACIÓN (${targetModel})`,
+        simulated: true,
+        record,
+      };
+    }
+
     if (this.isFacturaScripts()) {
       return this.fs.saveDocument(doc, totals, paymentInfo);
     }
@@ -1267,8 +1342,13 @@ export class OdooClient {
     if (this.isDemo()) {
       return this.getDemoSavedDocuments();
     }
+    const simDocs = this.isSimulation() ? this.getSimulatedSavedDocuments() : [];
     if (this.isFacturaScripts()) {
-      return this.fs.getRecentDocuments();
+      let liveDocs = [];
+      try {
+        liveDocs = await this.fs.getRecentDocuments();
+      } catch {}
+      return simDocs.length > 0 ? [...simDocs, ...liveDocs] : liveDocs;
     }
     const results = [];
     try {
@@ -1308,7 +1388,8 @@ export class OdooClient {
         });
       }
     } catch {}
-    return results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    const liveResults = results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return simDocs.length > 0 ? [...simDocs, ...liveResults] : liveResults;
   }
 }
 
