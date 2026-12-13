@@ -319,6 +319,74 @@ try {
                 continue
             }
 
+            # Proxy de exportación PDF binario desde FacturaScripts (/api/3/exportar*Cliente/{id})
+            if ($Path -eq "/api/facturascripts/export" -and $Req.Method -eq "POST") {
+                try {
+                    $Payload = $Req.Body | ConvertFrom-Json
+                    $FsUrl = (($Payload.fsUrl -as [string]) + "").Trim().TrimEnd("/")
+                    if ($FsUrl.EndsWith("/api/3")) { $FsUrl = $FsUrl.Substring(0, $FsUrl.Length - 6).TrimEnd("/") }
+                    $Endpoint = (($Payload.endpoint -as [string]) + "").Trim().TrimStart("/")
+                    $ApiKey = if ($Payload.apiKey) { ($Payload.apiKey -as [string]).Trim() } else { "" }
+
+                    if ([string]::IsNullOrWhiteSpace($FsUrl) -or [string]::IsNullOrWhiteSpace($Endpoint)) {
+                        $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes('{"error":{"message":"Faltan parametros fsUrl o endpoint"}}')
+                        Write-HttpResponse $Stream 400 "Bad Request" "application/json; charset=utf-8" $ErrBytes
+                        continue
+                    }
+
+                    $TargetUrl = "$FsUrl/api/3/$Endpoint"
+                    if ($null -ne $Payload.query) {
+                        $QParts = New-Object System.Collections.Generic.List[string]
+                        foreach ($prop in $Payload.query.PSObject.Properties) {
+                            if ($null -eq $prop.Value) { continue }
+                            $valStr = if ($prop.Value -is [string] -or $prop.Value -is [ValueType]) { [string]$prop.Value } else { $prop.Value | ConvertTo-Json -Depth 20 -Compress }
+                            $QParts.Add("$([Uri]::EscapeDataString($prop.Name))=$([Uri]::EscapeDataString($valStr))")
+                        }
+                        if ($QParts.Count -gt 0) {
+                            $TargetUrl = $TargetUrl + "?" + ($QParts -join "&")
+                        }
+                    }
+
+                    $WebReq = [System.Net.HttpWebRequest]::Create($TargetUrl)
+                    $WebReq.Method = "GET"
+                    $WebReq.Timeout = 25000
+                    $WebReq.Headers.Add("Token", $ApiKey)
+
+                    try {
+                        $WebResp = $WebReq.GetResponse()
+                        $RespStream = $WebResp.GetResponseStream()
+                        $Mem = New-Object System.IO.MemoryStream
+                        $RespStream.CopyTo($Mem)
+                        $RespStream.Close()
+                        $Ct = if ($WebResp.ContentType) { $WebResp.ContentType } else { "application/pdf" }
+                        $WebResp.Close()
+                        $OutJson = (@{ contentType = $Ct; base64 = [Convert]::ToBase64String($Mem.ToArray()) } | ConvertTo-Json -Compress)
+                        $Mem.Dispose()
+                        $OutBytes = [System.Text.Encoding]::UTF8.GetBytes($OutJson)
+                        Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" $OutBytes
+                    } catch [System.Net.WebException] {
+                        $ErrStatus = 502
+                        $ErrText = ""
+                        if ($_.Exception.Response) {
+                            try {
+                                $ErrStatus = [int]$_.Exception.Response.StatusCode
+                                $ErrReader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                                $ErrText = $ErrReader.ReadToEnd()
+                                $ErrReader.Close()
+                            } catch {}
+                        }
+                        if ([string]::IsNullOrWhiteSpace($ErrText)) {
+                            $ErrText = (@{ error = @{ message = "Error descargando PDF ($TargetUrl): $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+                        }
+                        Write-HttpResponse $Stream $ErrStatus "Error" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($ErrText))
+                    }
+                } catch {
+                    $SafeErr = (@{ error = @{ message = "Error proxy export FacturaScripts: $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+                    Write-HttpResponse $Stream 502 "Bad Gateway" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($SafeErr))
+                }
+                continue
+            }
+
             # Archivos estáticos
             if ($Path -eq "/") { $RelPath = "index.html" }
             else { $RelPath = [Uri]::UnescapeDataString($Path.TrimStart("/")).Replace("/", "\") }

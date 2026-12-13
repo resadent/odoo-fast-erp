@@ -31,6 +31,7 @@ export class FacturaScriptsAdapter {
 
   resetCaches() {
     this.cachedTarifas = [];
+    this.cachedDocFormats = [];
     this.taxByCode = new Map();
     this.codeByRate = new Map();
     this.familyByCode = new Map();
@@ -230,6 +231,7 @@ export class FacturaScriptsAdapter {
       this.loadAlmacenes(),
       this.loadSeries(),
       this.loadFamilias(),
+      this.loadDocFormats(),
     ]);
 
     this.client.preloadCatalogs();
@@ -348,6 +350,120 @@ export class FacturaScriptsAdapter {
         this.familyByCode.set(f.codfamilia, f.descripcion || f.codfamilia);
       }
     } catch {}
+  }
+
+  async loadDocFormats() {
+    try {
+      const list = await this.request('GET', 'formatodocumentos', { query: { limit: 100 } });
+      this.cachedDocFormats = Array.isArray(list) ? list : [];
+    } catch {
+      this.cachedDocFormats = [];
+    }
+  }
+
+  getDocFormatsForType(typeId) {
+    const tipoMap = {
+      invoice: 'FacturaCliente',
+      simplified: 'FacturaCliente',
+      delivery: 'AlbaranCliente',
+      order: 'PedidoCliente',
+      proforma: 'PresupuestoCliente',
+      quotation: 'PresupuestoCliente',
+    };
+    const tipodoc = tipoMap[typeId];
+    if (!tipodoc) return [];
+    return this.cachedDocFormats.filter((f) => f.tipodoc === tipodoc);
+  }
+
+  getExportEndpoint(typeId, docId) {
+    const map = {
+      invoice: 'exportarFacturaCliente',
+      simplified: 'exportarFacturaCliente',
+      delivery: 'exportarAlbaranCliente',
+      order: 'exportarPedidoCliente',
+      proforma: 'exportarPresupuestoCliente',
+      quotation: 'exportarPresupuestoCliente',
+    };
+    const ep = map[typeId] || 'exportarFacturaCliente';
+    return `${ep}/${encodeURIComponent(String(docId))}`;
+  }
+
+  async exportDocumentPdf(typeId, docId, formatId = null) {
+    const cfg = this.client.config;
+    const base = normalizeFsBase(cfg.fsUrl);
+    if (!base) {
+      throw new Error('Falta la URL del servidor FacturaScripts.');
+    }
+    const apiKey = String(cfg.fsApiKey || '').trim();
+    const endpoint = this.getExportEndpoint(typeId, docId);
+    const query = { type: 'PDF' };
+    if (formatId !== null && formatId !== undefined && String(formatId).trim() !== '') {
+      query.format = String(formatId).trim();
+    }
+
+    const decodeBase64Pdf = (b64, contentType) => {
+      const bin = atob(b64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: contentType || 'application/pdf' });
+    };
+
+    if (this.client.isTauri()) {
+      const res = await window.__TAURI__.core.invoke('facturascripts_export_pdf', {
+        fsUrl: base,
+        endpoint,
+        apiKey,
+        query,
+      });
+      return decodeBase64Pdf(res?.base64, res?.contentType);
+    }
+
+    if (cfg.useProxy !== false) {
+      const res = await fetch('/api/facturascripts/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fsUrl: base,
+          endpoint,
+          apiKey,
+          query,
+        }),
+      });
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (!res.ok) {
+        throw new Error(this.formatHttpError(res.status, data, text));
+      }
+      return decodeBase64Pdf(data?.base64, data?.contentType);
+    }
+
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      sp.append(k, String(v));
+    }
+    const res = await fetch(`${base}/api/3/${endpoint}?${sp.toString()}`, {
+      method: 'GET',
+      headers: { Token: apiKey },
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(text);
+      } catch {}
+      throw new Error(this.formatHttpError(res.status, data, text));
+    }
+    const buf = await res.arrayBuffer();
+    return new Blob([buf], { type: res.headers.get('content-type') || 'application/pdf' });
   }
 
   async getCustomers(forceRefresh = false) {
@@ -916,12 +1032,13 @@ export class FacturaScriptsAdapter {
     ]);
 
     const results = [];
-    const pushRows = (res, idField, typeLabel) => {
+    const pushRows = (res, idField, typeId, typeLabel) => {
       if (res.status !== 'fulfilled' || !Array.isArray(res.value)) return;
       for (const row of res.value) {
         results.push({
           id: row[idField] ?? row.codigo,
           ref: row.codigo || `${typeLabel} #${row[idField]}`,
+          typeId,
           typeLabel,
           date: normalizeFsDate(row.fecha),
           customer: { name: row.nombrecliente || row.codcliente || '' },
@@ -931,10 +1048,10 @@ export class FacturaScriptsAdapter {
       }
     };
 
-    pushRows(facRes, 'idfactura', 'Factura');
-    pushRows(albRes, 'idalbaran', 'Albarán');
-    pushRows(pedRes, 'idpedido', 'Pedido');
-    pushRows(preRes, 'idpresupuesto', 'Presupuesto');
+    pushRows(facRes, 'idfactura', 'invoice', 'Factura');
+    pushRows(albRes, 'idalbaran', 'delivery', 'Albarán');
+    pushRows(pedRes, 'idpedido', 'order', 'Pedido');
+    pushRows(preRes, 'idpresupuesto', 'quotation', 'Presupuesto');
 
     return results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }

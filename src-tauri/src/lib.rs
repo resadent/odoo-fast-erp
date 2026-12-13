@@ -206,6 +206,85 @@ async fn facturascripts_request(
         .map_err(|e| format!("Respuesta JSON inválida de FacturaScripts ({status}): {e}"))
 }
 
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Descarga un documento PDF oficial desde FacturaScripts (/api/3/exportar*Cliente/{id}) en Base64.
+#[tauri::command]
+async fn facturascripts_export_pdf(
+    state: State<'_, HttpState>,
+    fs_url: String,
+    endpoint: String,
+    api_key: String,
+    query: Option<Value>,
+) -> Result<Value, String> {
+    let base = normalize_fs_base(&fs_url);
+    let clean_endpoint = endpoint.trim().trim_start_matches('/');
+    if base.is_empty() || clean_endpoint.is_empty() {
+        return Err("Faltan fs_url o endpoint de exportación".to_string());
+    }
+
+    let url = format!("{base}/api/3/{clean_endpoint}");
+    let mut req = state
+        .client
+        .get(&url)
+        .header("Token", api_key.trim());
+
+    let query_pairs = json_value_to_param_pairs(query);
+    if !query_pairs.is_empty() {
+        req = req.query(&query_pairs);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Error descargando PDF de FacturaScripts ({url}): {e}"))?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/pdf")
+        .to_string();
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Error leyendo PDF de FacturaScripts ({status}): {e}"))?;
+
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&bytes);
+        if let Ok(json_err) = serde_json::from_str::<Value>(&text) {
+            let msg = json_err
+                .get("error")
+                .or_else(|| json_err.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(&text);
+            return Err(format!("FacturaScripts HTTP {status}: {msg}"));
+        }
+        return Err(format!("FacturaScripts HTTP {status}: {text}"));
+    }
+
+    Ok(json!({
+        "contentType": content_type,
+        "base64": base64_encode(&bytes)
+    }))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let client = reqwest::Client::builder()
@@ -219,7 +298,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             odoo_jsonrpc,
             odoo_json2,
-            facturascripts_request
+            facturascripts_request,
+            facturascripts_export_pdf
         ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando Odoo FastERP (Tauri)");

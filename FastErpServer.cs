@@ -121,6 +121,12 @@ namespace OdooFastErp
                         return;
                     }
 
+                    if (req.Path == "/api/facturascripts/export" && req.Method == "POST")
+                    {
+                        HandleFacturaScriptsExportProxy(stream, req.Body);
+                        return;
+                    }
+
                     ServeStaticFile(stream, req.Path);
                 }
             }
@@ -255,6 +261,88 @@ namespace OdooFastErp
             catch (Exception ex)
             {
                 WriteJsonError(stream, 502, "Error proxy FacturaScripts: " + ex.Message);
+            }
+        }
+
+        private static void HandleFacturaScriptsExportProxy(NetworkStream stream, string body)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
+            try
+            {
+                var payload = serializer.Deserialize<Dictionary<string, object>>(body);
+                string fsUrl = payload != null && payload.ContainsKey("fsUrl") ? Convert.ToString(payload["fsUrl"]).Trim().TrimEnd('/') : "";
+                if (fsUrl.EndsWith("/api/3", StringComparison.OrdinalIgnoreCase))
+                {
+                    fsUrl = fsUrl.Substring(0, fsUrl.Length - 6).TrimEnd('/');
+                }
+                string endpoint = payload != null && payload.ContainsKey("endpoint") ? Convert.ToString(payload["endpoint"]).Trim().TrimStart('/') : "";
+                string apiKey = payload != null && payload.ContainsKey("apiKey") ? Convert.ToString(payload["apiKey"]).Trim() : "";
+
+                if (string.IsNullOrWhiteSpace(fsUrl) || string.IsNullOrWhiteSpace(endpoint))
+                {
+                    WriteJsonError(stream, 400, "Faltan fsUrl o endpoint");
+                    return;
+                }
+
+                string targetUrl = fsUrl + "/api/3/" + endpoint;
+                if (payload.ContainsKey("query") && payload["query"] is Dictionary<string, object>)
+                {
+                    string q = BuildUrlEncodedPairs((Dictionary<string, object>)payload["query"], serializer);
+                    if (!string.IsNullOrEmpty(q)) targetUrl += "?" + q;
+                }
+
+                var req = (HttpWebRequest)WebRequest.Create(targetUrl);
+                req.Method = "GET";
+                req.KeepAlive = true;
+                req.Timeout = 25000;
+                req.Headers["Token"] = apiKey;
+
+                try
+                {
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var respStream = resp.GetResponseStream())
+                    using (var ms = new MemoryStream())
+                    {
+                        respStream.CopyTo(ms);
+                        string ct = string.IsNullOrWhiteSpace(resp.ContentType) ? "application/pdf" : resp.ContentType;
+                        string json = serializer.Serialize(new Dictionary<string, object>
+                        {
+                            { "contentType", ct },
+                            { "base64", Convert.ToBase64String(ms.ToArray()) }
+                        });
+                        WriteResponse(stream, 200, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
+                    }
+                }
+                catch (WebException wex)
+                {
+                    int status = 502;
+                    string errText = "";
+                    if (wex.Response != null)
+                    {
+                        var httpResp = wex.Response as HttpWebResponse;
+                        if (httpResp != null) status = (int)httpResp.StatusCode;
+                        try
+                        {
+                            using (var reader = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                            {
+                                errText = reader.ReadToEnd();
+                            }
+                        }
+                        catch { }
+                    }
+                    if (string.IsNullOrWhiteSpace(errText))
+                    {
+                        WriteJsonError(stream, status, "Error descargando PDF (" + targetUrl + "): " + wex.Message);
+                    }
+                    else
+                    {
+                        WriteResponse(stream, status, "Error", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(errText));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteJsonError(stream, 502, "Error proxy export FacturaScripts: " + ex.Message);
             }
         }
 

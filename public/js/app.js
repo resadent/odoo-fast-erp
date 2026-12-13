@@ -726,7 +726,11 @@ async function finalizeDocumentFlow() {
     // 4. Diálogo de impresión
     const printChoice = await modals.openPrintModal(saved, doc.type.isTpv);
     if (printChoice?.print) {
-      printDocument(saved.record, printChoice.format, printChoice.unvalued);
+      if (printChoice.format === 'fs-pdf') {
+        await printFacturaScriptsPdf(doc.type.id, saved.id, saved.ref, printChoice.fsFormatId || null);
+      } else {
+        printDocument(saved.record, printChoice.format, printChoice.unvalued);
+      }
     }
 
     // 5. Preparar siguiente documento (en TPV nuevo ticket directo; en comercial volver al selector o nuevo del mismo tipo)
@@ -738,6 +742,32 @@ async function finalizeDocumentFlow() {
   } catch (err) {
     showToast(`Error guardando documento: ${err.message}`, 'error');
     focusCurrentCell();
+  }
+}
+
+// DESCARGA E IMPRESIÓN DEL PDF OFICIAL DE FACTURASCRIPTS
+async function printFacturaScriptsPdf(typeId, docId, refLabel, formatId = null) {
+  try {
+    showToast('Descargando PDF oficial desde FacturaScripts...', 'info');
+    const blob = await odoo.exportFacturaScriptsPdf(typeId, docId, formatId);
+    const blobUrl = URL.createObjectURL(blob);
+    const safeRef = String(refLabel || docId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    await modals.openPdfPreviewModal({
+      title: `Documento oficial FacturaScripts — ${refLabel || docId}`,
+      blobUrl,
+      filename: `${safeRef}.pdf`,
+    });
+  } catch (err) {
+    showToast(`Error descargando PDF de FacturaScripts: ${err.message}`, 'error');
+  }
+}
+
+async function reprintPickedDocument(picked) {
+  if (!picked) return;
+  if (odoo.isFacturaScripts() && !picked.simulated && picked.id != null) {
+    await printFacturaScriptsPdf(picked.typeId || 'invoice', picked.id, picked.ref, null);
+  } else {
+    printDocument(picked, picked.typeId === 'simplified' ? 'ticket' : 'a4', false);
   }
 }
 
@@ -1029,9 +1059,7 @@ keyboard.setGlobalHandler(async (e) => {
   }
   if (e.key === 'F2') {
     const picked = await modals.openSearchDocsModal();
-    if (picked) {
-      printDocument(picked, picked.typeId === 'simplified' ? 'ticket' : 'a4', false);
-    }
+    await reprintPickedDocument(picked);
     focusCurrentCell();
     return;
   }
@@ -1129,7 +1157,7 @@ document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
   const action = btn.dataset.action;
   if (action === 'search-docs') {
     const picked = await modals.openSearchDocsModal();
-    if (picked) printDocument(picked, picked.typeId === 'simplified' ? 'ticket' : 'a4', false);
+    await reprintPickedDocument(picked);
   } else if (action === 'lookup-customer') {
     await selectCustomerFlow('');
   } else if (action === 'context-f4') {

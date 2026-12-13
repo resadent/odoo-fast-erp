@@ -1646,6 +1646,19 @@ export class ModalManager {
 
   // 10. DIÁLOGO DE IMPRESIÓN (tras grabar el documento)
   openPrintModal(savedResult, isTpv) {
+    const canUseFsPdf = this.odoo.isFacturaScripts() && !savedResult.simulated && savedResult.id != null;
+    const typeId = savedResult.record?.type?.id || savedResult.record?.typeId || 'invoice';
+    const fsFormats = canUseFsPdf ? this.odoo.getFacturaScriptsDocFormats(typeId) : [];
+    const defaultFormatId = (() => {
+      if (typeId === 'simplified') {
+        return fsFormats.find((f) => /simpl/i.test(`${f.nombre} ${f.titulo}`))?.id || '';
+      }
+      if (typeId === 'proforma') {
+        return fsFormats.find((f) => /proforma/i.test(`${f.nombre} ${f.titulo}`))?.id || '';
+      }
+      return '';
+    })();
+
     return new Promise((resolve) => {
       let resolved = false;
       const done = (val) => {
@@ -1673,15 +1686,32 @@ export class ModalManager {
             <div class="form-field full">
               <label>Formato de salida</label>
               <select id="prn-format">
-                <option value="ticket" ${isTpv ? 'selected' : ''}>Ticket 80mm (Impresora térmica / TPV)</option>
-                <option value="a4" ${!isTpv ? 'selected' : ''}>Documento A4 (Impresora comercial)</option>
+                ${canUseFsPdf ? '<option value="fs-pdf" selected>PDF Oficial FacturaScripts (Recomendado)</option>' : ''}
+                <option value="ticket" ${!canUseFsPdf && isTpv ? 'selected' : ''}>Ticket 80mm (${canUseFsPdf ? 'Impresión local rápida' : 'Impresora térmica / TPV'})</option>
+                <option value="a4" ${!canUseFsPdf && !isTpv ? 'selected' : ''}>Documento A4 (${canUseFsPdf ? 'Plantilla local FastERP' : 'Impresora comercial'})</option>
               </select>
             </div>
+            ${
+              fsFormats.length > 0
+                ? `<div class="form-field full" id="prn-fs-format-wrap">
+                    <label>Formato FacturaScripts</label>
+                    <select id="prn-fs-format">
+                      <option value="">Automático (según serie)</option>
+                      ${fsFormats
+                        .map(
+                          (f) =>
+                            `<option value="${escHtml(String(f.id))}" ${String(f.id) === String(defaultFormatId) ? 'selected' : ''}>${escHtml(f.nombre || f.titulo || `Formato #${f.id}`)}</option>`
+                        )
+                        .join('')}
+                    </select>
+                  </div>`
+                : ''
+            }
             <div class="form-field">
               <label>Nº de copias</label>
               <input type="number" id="prn-copies" value="1" min="1" max="5" />
             </div>
-            <div class="form-field" style="justify-content:end">
+            <div class="form-field" id="prn-unvalued-wrap" style="justify-content:end">
               <label style="display:flex;align-items:center;gap:6px;margin-top:16px">
                 <input type="checkbox" id="prn-unvalued" /> Sin valorar
               </label>
@@ -1701,11 +1731,7 @@ export class ModalManager {
         onKeyDown: (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
-            done({
-              print: true,
-              format: modal.backdrop.querySelector('#prn-format').value,
-              unvalued: modal.backdrop.querySelector('#prn-unvalued').checked,
-            });
+            submit();
             return true;
           }
           return false;
@@ -1718,14 +1744,91 @@ export class ModalManager {
         },
       });
 
-      modal.backdrop.querySelector('#btn-prn-ok').addEventListener('click', () => {
+      const fmtSel = modal.backdrop.querySelector('#prn-format');
+      const fsWrap = modal.backdrop.querySelector('#prn-fs-format-wrap');
+      const unvaluedWrap = modal.backdrop.querySelector('#prn-unvalued-wrap');
+      const togglePrintOptions = () => {
+        const isFsPdf = fmtSel.value === 'fs-pdf';
+        if (fsWrap) fsWrap.classList.toggle('hidden', !isFsPdf);
+        if (unvaluedWrap) unvaluedWrap.classList.toggle('hidden', isFsPdf);
+      };
+      fmtSel.addEventListener('change', togglePrintOptions);
+      togglePrintOptions();
+
+      const submit = () => {
+        const fsFmtEl = modal.backdrop.querySelector('#prn-fs-format');
         done({
           print: true,
-          format: modal.backdrop.querySelector('#prn-format').value,
+          format: fmtSel.value,
           unvalued: modal.backdrop.querySelector('#prn-unvalued').checked,
+          fsFormatId: fsFmtEl ? fsFmtEl.value || null : null,
         });
-      });
+      };
+
+      modal.backdrop.querySelector('#btn-prn-ok').addEventListener('click', submit);
       modal.backdrop.querySelector('#btn-prn-skip').addEventListener('click', () => done({ print: false }));
+    });
+  }
+
+  openPdfPreviewModal({ title, blobUrl, filename }) {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const modal = this.createModal({
+        id: 'pdf-preview-modal',
+        title: title || 'Vista previa PDF oficial',
+        size: 'lg',
+        bodyHtml: `
+          <iframe id="pdf-preview-frame" src="${blobUrl}" style="width:100%;height:72vh;border:1px solid #cbd5e1;border-radius:4px;background:#fff"></iframe>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>Intro</kbd> Imprimir PDF</span>
+            <span><kbd>Esc</kbd> Cerrar</span>
+          </div>
+          <div>
+            <a class="btn" id="btn-pdf-download" href="${blobUrl}" download="${escHtml(filename || 'documento.pdf')}">Descargar PDF</a>
+            <button type="button" class="btn" id="btn-pdf-close">Cerrar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-pdf-print">Imprimir PDF (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            printFrame();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          setTimeout(() => {
+            try {
+              URL.revokeObjectURL(blobUrl);
+            } catch {}
+          }, 1000);
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const printFrame = () => {
+        const frame = modal.backdrop.querySelector('#pdf-preview-frame');
+        try {
+          frame?.contentWindow?.focus();
+          frame?.contentWindow?.print();
+        } catch {}
+      };
+
+      modal.backdrop.querySelector('#btn-pdf-print').addEventListener('click', printFrame);
+      modal.backdrop.querySelector('#btn-pdf-close').addEventListener('click', () => done(null));
     });
   }
 

@@ -103,6 +103,18 @@ export class OdooClient {
     return !this.isDemo() && Boolean(this.config.simulationMode);
   }
 
+  getFacturaScriptsDocFormats(typeId) {
+    if (!this.isFacturaScripts()) return [];
+    return this.fs.getDocFormatsForType(typeId);
+  }
+
+  async exportFacturaScriptsPdf(typeId, docId, formatId = null) {
+    if (!this.isFacturaScripts()) {
+      throw new Error('La exportación de PDF oficial solo está disponible en modo FacturaScripts.');
+    }
+    return this.fs.exportDocumentPdf(typeId, docId, formatId);
+  }
+
   isTauri() {
     return typeof window !== 'undefined' && Boolean(window.__TAURI__?.core?.invoke);
   }
