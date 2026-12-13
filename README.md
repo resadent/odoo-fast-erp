@@ -1,13 +1,14 @@
 # Odoo FastERP
 
-> **Interfaz de facturación comercial y TPV de alta velocidad, 100 % navegable por teclado, conectada directamente a Odoo (16 / 17 / 18 / 19).**
+> **Interfaz de facturación comercial y TPV de alta velocidad, 100 % navegable por teclado, conectada directamente a Odoo (16 / 17 / 18 / 19) y FacturaScripts (API REST v3).**
 
 ![Odoo](https://img.shields.io/badge/Odoo-16%20%7C%2017%20%7C%2018%20%7C%2019-714B67?style=flat-square&logo=odoo&logoColor=white)
+![FacturaScripts](https://img.shields.io/badge/FacturaScripts-API%20v3-0066CC?style=flat-square)
 ![Tauri](https://img.shields.io/badge/Desktop-Tauri%202%20%C2%B7%20Rust-24C8D8?style=flat-square&logo=tauri&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%C2%B7%20Sin%20Build-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
 ![Teclado](https://img.shields.io/badge/Control-100%25%20Teclado-0A1F36?style=flat-square)
 
-**Odoo FastERP** ofrece un flujo ágil de mostrador y facturación comercial 100 % orientado a teclado encima de Odoo: sin pantallas pesadas, sin recargas entre campos y con **Modo Demo local** incluido para probar toda la operativa al instante sin servidor.
+**Odoo FastERP** ofrece un flujo ágil de mostrador y facturación comercial 100 % orientado a teclado encima de **Odoo** y **FacturaScripts**: sin pantallas pesadas, sin recargas entre campos y con **Modo Demo local** incluido para probar toda la operativa al instante sin servidor.
 
 > [!WARNING]
 > **Aviso fiscal (España — VeriFactu / RD 1007/2023):** Este proyecto **NO cuenta con Declaración Responsable** ni está certificado como Sistema Informático de Facturación (SIF) conforme al Real Decreto 1007/2023 y la Orden HAC/1177/2024. **No debe utilizarse para emitir facturas sujetas a normativa VeriFactu / RRSIF.** Se distribuye «tal cual» (*as is*) bajo licencia MIT, sin garantías y bajo la exclusiva responsabilidad de quien lo utilice.
@@ -58,7 +59,7 @@
 | `F11` | **Aparcar / Recuperar** documentos en curso |
 | `F2` | Buscar y reimprimir documentos recientes |
 | `Ctrl + Supr` | Borrar la línea actual |
-| `F12` | Configuración de conexión con Odoo / Modo Demo |
+| `F12` | Configuración de conexión con Odoo / FacturaScripts / Modo Demo |
 | `F1` | Ayuda rápida de atajos |
 | `Esc` | Volver / Cerrar ventana actual |
 
@@ -67,7 +68,7 @@
 ## Inicio rápido
 
 ### Opción 1: Aplicación de escritorio nativa (Tauri 2 + Rust)
-En la versión de escritorio, las llamadas a Odoo se realizan directamente desde Rust (`reqwest`), **sin necesidad de proxy local ni problemas de CORS**.
+En la versión de escritorio, las llamadas a Odoo y FacturaScripts se realizan directamente desde Rust (`reqwest`), **sin necesidad de proxy local ni problemas de CORS**.
 
 Requisitos: **Rust (`cargo`)** y en Windows las **Visual Studio C++ Build Tools** (+ WebView2).
 
@@ -95,6 +96,16 @@ El ejecutable compilado se genera en `src-tauri/target/release/odoo-fast-erp.exe
 
 ---
 
+## Conexión con tu servidor FacturaScripts (`F12`)
+
+1. En FacturaScripts, ve a **Administrador → Panel de control → Avanzado** y asegúrate de tener habilitada la **API REST**.
+2. Ve a **Administrador → Panel de control → Claves API**, crea una clave con permisos de lectura/escritura sobre clientes, productos, variantes, stocks, tarifas, impuestos, formas de pago y documentos de venta, y cópiala.
+3. En **FastERP**, pulsa **`F12`** (o haz clic en el indicador superior `MODO DEMO`).
+4. Selecciona **FacturaScripts Live (API REST v3)** e introduce la **URL** de tu servidor (ej. `http://localhost:8000` o `https://tu-dominio.com/facturascripts`) y tu **Clave API / Token**. Opcionalmente puedes indicar códigos de **Almacén** y **Serie** (estándar / TPV).
+5. Pulsa **Probar conexión** y **`F10`** para guardar.
+
+---
+
 ## Mapeo con modelos de Odoo
 
 - **Presupuesto / Proforma:** `sale.order` (borrador / enviado)
@@ -105,34 +116,46 @@ El ejecutable compilado se genera en `src-tauri/target/release/odoo-fast-erp.exe
 
 ---
 
+## Mapeo con endpoints de FacturaScripts (API v3)
+
+- **Catálogos y maestros:** `clientes`, `productos`, `variantes`, `stocks` (hidratación en segundo plano), `tarifas`, `impuestos`, `familias`, `formaspagos`, `almacenes`, `series` y `empresas`.
+- **Presupuesto / Proforma:** `POST /api/3/crearPresupuestoCliente`
+- **Pedido:** `POST /api/3/crearPedidoCliente`
+- **Albarán:** `POST /api/3/crearAlbaranCliente`
+- **Factura / Fra. Simplificada (TPV):** `POST /api/3/crearFacturaCliente` (incluyendo `pagada=1` cuando se cobra al contado y `codpago` de `formaspagos`).
+- **Históricos:** consultas sobre `lineafacturaclientes` / `lineaalbaranclientes` (ventas) y `lineafacturaproveedores` (compras).
+
+---
+
 ## Estructura del proyecto
 
 ```text
-├── public/                 # Interfaz web (HTML, CSS y JS modular sin bundler)
+├── public/                    # Interfaz web (HTML, CSS y JS modular sin bundler)
 │   ├── index.html
 │   ├── css/styles.css
 │   └── js/
-│       ├── app.js          # Flujo principal, rejilla editable e impresión
-│       ├── odoo-api.js     # Cliente transparente Odoo (JSON-RPC, JSON-2 y Demo)
-│       ├── modals.js       # Modales navegables por teclado + scroll virtual
-│       ├── keyboard.js     # Gestor central de atajos, pila de modales y HUD
-│       ├── state.js        # Cálculo de bases, IVA, márgenes y aparcados
-│       └── demo-data.js    # Datos de demostración locales
-├── src-tauri/              # Wrapper nativo de escritorio (Tauri 2 + Rust)
-│   ├── src/lib.rs          # Comandos nativos odoo_jsonrpc y odoo_json2
+│       ├── app.js             # Flujo principal, rejilla editable e impresión
+│       ├── odoo-api.js        # Cliente transparente (Odoo, FacturaScripts y Demo)
+│       ├── facturascripts-api.js # Adaptador FacturaScripts API REST v3
+│       ├── modals.js          # Modales navegables por teclado + scroll virtual
+│       ├── keyboard.js        # Gestor central de atajos, pila de modales y HUD
+│       ├── state.js           # Cálculo de bases, IVA, márgenes y aparcados
+│       └── demo-data.js       # Datos de demostración locales
+├── src-tauri/                 # Wrapper nativo de escritorio (Tauri 2 + Rust)
+│   ├── src/lib.rs             # Comandos nativos odoo_jsonrpc, odoo_json2 y facturascripts_request
 │   ├── Cargo.toml
 │   └── tauri.conf.json
-├── docs/screenshots/       # Capturas para documentación
-├── INICIAR.bat             # Arranque rápido en Windows
-├── server.ps1              # Servidor estático + proxy local (PowerShell)
-├── server.py               # Servidor estático + proxy local (Python 3)
-└── FastErpServer.cs        # Servidor proxy ligero compilable en C#
+├── docs/screenshots/          # Capturas para documentación
+├── INICIAR.bat                # Arranque rápido en Windows
+├── server.ps1                 # Servidor estático + proxy local (PowerShell)
+├── server.py                  # Servidor estático + proxy local (Python 3)
+└── FastErpServer.cs           # Servidor proxy ligero compilable en C#
 ```
 
 ---
 
 ## Aviso legal / Marcas
 
-- **Odoo FastERP** es un proyecto independiente y no está afiliado, respaldado ni patrocinado oficialmente por **Odoo S.A.** *Odoo* es una marca registrada de Odoo S.A.
+- **Odoo FastERP** es un proyecto independiente y no está afiliado, respaldado ni patrocinado oficialmente por **Odoo S.A.** ni por **FacturaScripts**. *Odoo* es una marca registrada de Odoo S.A. y *FacturaScripts* es una marca / proyecto independiente.
 - Los datos incluidos en el Modo Demo son completamente ficticios.
 - Este software **no dispone de Declaración Responsable** ni certificación VeriFactu / RRSIF (RD 1007/2023). Se publica bajo [licencia MIT](LICENSE), sin garantía de ningún tipo.

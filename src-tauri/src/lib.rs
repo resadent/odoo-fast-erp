@@ -106,6 +106,106 @@ async fn odoo_json2(
     Ok(json_val)
 }
 
+fn normalize_fs_base(fs_url: &str) -> String {
+    let trimmed = fs_url.trim().trim_end_matches('/');
+    if let Some(stripped) = trimmed.strip_suffix("/api/3") {
+        stripped.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn json_value_to_param_pairs(obj: Option<Value>) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if let Some(Value::Object(map)) = obj {
+        for (k, v) in map {
+            match v {
+                Value::Null => {}
+                Value::String(s) => pairs.push((k, s)),
+                Value::Number(n) => pairs.push((k, n.to_string())),
+                Value::Bool(b) => pairs.push((k, if b { "1" } else { "0" }.to_string())),
+                other => {
+                    if let Ok(s) = serde_json::to_string(&other) {
+                        pairs.push((k, s));
+                    }
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Llamada directa REST API v3 a FacturaScripts desde Rust (sin proxy local ni CORS).
+#[tauri::command]
+async fn facturascripts_request(
+    state: State<'_, HttpState>,
+    fs_url: String,
+    method: String,
+    endpoint: String,
+    api_key: String,
+    query: Option<Value>,
+    form: Option<Value>,
+) -> Result<Value, String> {
+    let base = normalize_fs_base(&fs_url);
+    let clean_endpoint = endpoint.trim().trim_start_matches('/');
+    if base.is_empty() || clean_endpoint.is_empty() {
+        return Err("Faltan fs_url o endpoint de FacturaScripts".to_string());
+    }
+
+    let url = format!("{base}/api/3/{clean_endpoint}");
+    let http_method = method.trim().to_uppercase();
+    let req_method = reqwest::Method::from_bytes(http_method.as_bytes())
+        .map_err(|_| format!("Método HTTP inválido: {http_method}"))?;
+
+    let mut req = state
+        .client
+        .request(req_method, &url)
+        .header("Token", api_key.trim())
+        .header("Accept", "application/json");
+
+    let query_pairs = json_value_to_param_pairs(query);
+    if !query_pairs.is_empty() {
+        req = req.query(&query_pairs);
+    }
+
+    if matches!(http_method.as_str(), "POST" | "PUT" | "PATCH") {
+        let form_pairs = json_value_to_param_pairs(form);
+        if !form_pairs.is_empty() {
+            req = req.form(&form_pairs);
+        }
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Error conectando con FacturaScripts ({url}): {e}"))?;
+
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("Error leyendo respuesta de FacturaScripts ({status}): {e}"))?;
+
+    if !status.is_success() {
+        if let Ok(json_err) = serde_json::from_str::<Value>(&text) {
+            let msg = json_err
+                .get("error")
+                .or_else(|| json_err.get("message"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(&text);
+            return Err(format!("FacturaScripts HTTP {status}: {msg}"));
+        }
+        return Err(format!("FacturaScripts HTTP {status}: {text}"));
+    }
+
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+
+    serde_json::from_str::<Value>(&text)
+        .map_err(|e| format!("Respuesta JSON inválida de FacturaScripts ({status}): {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let client = reqwest::Client::builder()
@@ -116,7 +216,11 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(HttpState { client })
-        .invoke_handler(tauri::generate_handler![odoo_jsonrpc, odoo_json2])
+        .invoke_handler(tauri::generate_handler![
+            odoo_jsonrpc,
+            odoo_json2,
+            facturascripts_request
+        ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando Odoo FastERP (Tauri)");
 }

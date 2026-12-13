@@ -181,11 +181,12 @@ export class ModalManager {
       );
 
       const renderList = (el) => {
+        const useFs = this.odoo.isFacturaScripts();
         el.innerHTML = DOC_TYPES.map(
           (d, i) => `
           <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
             <span>${i + 1}. ${escHtml(d.label)} — ${escHtml(d.title)}</span>
-            <span class="doc-sel-sub">${escHtml(d.odooModel)}</span>
+            <span class="doc-sel-sub">${escHtml(useFs ? d.fsModel || d.odooModel : d.odooModel)}</span>
           </li>`
         ).join('');
       };
@@ -1931,7 +1932,7 @@ export class ModalManager {
     });
   }
 
-  // 13. CONFIGURACIÓN CONEXIÓN ODOO 19 (F12)
+  // 13. CONFIGURACIÓN CONEXIÓN ERP: ODOO / FACTURASCRIPTS / DEMO (F12)
   openOdooConfigModal() {
     const cfg = { ...this.odoo.config };
     return new Promise((resolve) => {
@@ -1945,43 +1946,65 @@ export class ModalManager {
 
       const modal = this.createModal({
         id: 'odoo-config',
-        title: 'Conexión Backend Odoo — F12',
+        title: 'Conexión Backend ERP (Odoo / FacturaScripts) — F12',
         size: 'md',
         bodyHtml: `
           <div class="form-grid">
             <div class="form-field">
-              <label>Modo de funcionamiento</label>
+              <label>Backend ERP</label>
               <select id="cfg-mode">
                 <option value="odoo" ${cfg.mode === 'odoo' ? 'selected' : ''}>Odoo Live (Servidor Odoo)</option>
-                <option value="demo" ${cfg.mode === 'demo' ? 'selected' : ''}>Modo Demo Local (Sin servidor)</option>
+                <option value="facturascripts" ${cfg.mode === 'facturascripts' ? 'selected' : ''}>FacturaScripts Live (API REST v3)</option>
+                <option value="demo" ${cfg.mode !== 'odoo' && cfg.mode !== 'facturascripts' ? 'selected' : ''}>Modo Demo Local (Sin servidor)</option>
               </select>
             </div>
-            <div class="form-field">
+            <div class="form-field cfg-odoo-only">
               <label>Protocolo Odoo 19</label>
               <select id="cfg-protocol">
                 <option value="jsonrpc" ${(cfg.protocol || 'jsonrpc') === 'jsonrpc' ? 'selected' : ''}>JSON-RPC (Usuario + Contraseña o API Key)</option>
                 <option value="json2" ${cfg.protocol === 'json2' ? 'selected' : ''}>Odoo 19 JSON-2 (/json/2 · Solo API Key)</option>
               </select>
             </div>
-            <div class="form-field full">
-              <label>URL de tu servidor Odoo 19</label>
+            <div class="form-field full cfg-odoo-only">
+              <label>URL de tu servidor Odoo</label>
               <div style="display:flex;gap:6px">
                 <input type="text" id="cfg-url" style="flex:1" value="${escHtml(cfg.odooUrl || 'http://localhost:8069')}" placeholder="http://localhost:8069" />
                 <button type="button" class="btn" id="btn-cfg-dbs">Detectar BDs</button>
               </div>
             </div>
-            <div class="form-field">
+            <div class="form-field cfg-odoo-only">
               <label>Base de Datos (db)</label>
               <input type="text" id="cfg-db" value="${escHtml(cfg.db || 'odoo-db')}" placeholder="odoo-db" />
             </div>
-            <div class="form-field">
+            <div class="form-field cfg-odoo-only">
               <label>Usuario (login / email)</label>
               <input type="text" id="cfg-user" value="${escHtml(cfg.username)}" placeholder="admin" />
             </div>
-            <div class="form-field full">
-              <label>Contraseña o API Key de Odoo 19</label>
+            <div class="form-field full cfg-odoo-only">
+              <label>Contraseña o API Key de Odoo</label>
               <input type="password" id="cfg-apikey" value="${escHtml(cfg.apiKey)}" placeholder="Contraseña de Odoo (en JSON-RPC) o API Key (en JSON-2 / JSON-RPC)" />
             </div>
+
+            <div class="form-field full cfg-fs-only">
+              <label>URL de tu servidor FacturaScripts</label>
+              <input type="text" id="cfg-fs-url" value="${escHtml(cfg.fsUrl || 'http://localhost:8000')}" placeholder="http://localhost:8000 (o https://tu-dominio.com/facturascripts)" />
+            </div>
+            <div class="form-field full cfg-fs-only">
+              <label>Clave API / Token de FacturaScripts (cabecera Token)</label>
+              <input type="password" id="cfg-fs-apikey" value="${escHtml(cfg.fsApiKey || '')}" placeholder="Clave API generada en Administrador → Panel de control → Claves API" />
+            </div>
+            <div class="form-field cfg-fs-only">
+              <label>Cód. Almacén (opcional)</label>
+              <input type="text" id="cfg-fs-almacen" value="${escHtml(cfg.fsCodAlmacen || '')}" placeholder="Auto (ej. ALG)" />
+            </div>
+            <div class="form-field cfg-fs-only">
+              <label>Cód. Serie estándar / TPV (opcional)</label>
+              <div style="display:flex;gap:6px">
+                <input type="text" id="cfg-fs-serie" style="flex:1" value="${escHtml(cfg.fsCodSerie || '')}" placeholder="Auto (A)" title="Serie estándar" />
+                <input type="text" id="cfg-fs-serie-fs" style="flex:1" value="${escHtml(cfg.fsCodSerieSimplified || '')}" placeholder="TPV (FS/A)" title="Serie Fra. Simplificada" />
+              </div>
+            </div>
+
             <div class="form-field">
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
                 <input type="checkbox" id="cfg-proxy" ${cfg.useProxy !== false ? 'checked' : ''} />
@@ -1994,8 +2017,11 @@ export class ModalManager {
                 Mostrar indicador visual de teclas
               </label>
             </div>
-            <div class="form-field full" style="background:#f0f9ff;border:1px solid #bae6fd;padding:7px 9px;border-radius:4px;font-size:11.5px;color:#0f2d4d">
-              <strong>Modo Sin VeriFactu (hasta 2028):</strong> Las facturas y facturas simplificadas se publican como <code>account.move</code> estándar en Odoo 19 sin envío automático a la AEAT. Al probar la conexión comprobamos si algún módulo VeriFactu está instalado.
+            <div class="form-field full cfg-odoo-only" style="background:#f0f9ff;border:1px solid #bae6fd;padding:7px 9px;border-radius:4px;font-size:11.5px;color:#0f2d4d">
+              <strong>Modo Sin VeriFactu (hasta 2028):</strong> Las facturas y facturas simplificadas se publican como <code>account.move</code> estándar en Odoo sin envío automático a la AEAT. Al probar la conexión comprobamos si algún módulo VeriFactu está instalado.
+            </div>
+            <div class="form-field full cfg-fs-only" style="background:#f0f9ff;border:1px solid #bae6fd;padding:7px 9px;border-radius:4px;font-size:11.5px;color:#0f2d4d">
+              <strong>FacturaScripts API REST v3:</strong> Activa la API en <em>Administrador → Panel de control → Avanzado</em> y crea una Clave API con permisos sobre clientes, productos, variantes, stocks, tarifas, formas de pago y documentos de venta.
             </div>
           </div>
           <div id="cfg-status" style="margin-top:10px;font-size:12px;font-weight:700;line-height:1.45"></div>
@@ -2023,13 +2049,33 @@ export class ModalManager {
         },
       });
 
+      const modeSel = modal.backdrop.querySelector('#cfg-mode');
+      const toggleModeFields = () => {
+        const mode = modeSel.value;
+        const showOdoo = mode === 'odoo';
+        const showFs = mode === 'facturascripts';
+        modal.backdrop.querySelectorAll('.cfg-odoo-only').forEach((el) => {
+          el.classList.toggle('hidden', !showOdoo);
+        });
+        modal.backdrop.querySelectorAll('.cfg-fs-only').forEach((el) => {
+          el.classList.toggle('hidden', !showFs);
+        });
+      };
+      modeSel.addEventListener('change', toggleModeFields);
+      toggleModeFields();
+
       const readForm = () => ({
-        mode: modal.backdrop.querySelector('#cfg-mode').value,
+        mode: modeSel.value,
         protocol: modal.backdrop.querySelector('#cfg-protocol').value,
         odooUrl: modal.backdrop.querySelector('#cfg-url').value.trim(),
         db: modal.backdrop.querySelector('#cfg-db').value.trim(),
         username: modal.backdrop.querySelector('#cfg-user').value.trim(),
         apiKey: modal.backdrop.querySelector('#cfg-apikey').value,
+        fsUrl: modal.backdrop.querySelector('#cfg-fs-url').value.trim(),
+        fsApiKey: modal.backdrop.querySelector('#cfg-fs-apikey').value.trim(),
+        fsCodAlmacen: modal.backdrop.querySelector('#cfg-fs-almacen').value.trim(),
+        fsCodSerie: modal.backdrop.querySelector('#cfg-fs-serie').value.trim(),
+        fsCodSerieSimplified: modal.backdrop.querySelector('#cfg-fs-serie-fs').value.trim(),
         useProxy: modal.backdrop.querySelector('#cfg-proxy').checked,
         showKeystrokeHud: modal.backdrop.querySelector('#cfg-hud').checked,
       });
@@ -2060,14 +2106,26 @@ export class ModalManager {
         const next = readForm();
         this.odoo.saveConfig(next);
         statusEl.style.color = '#0284c7';
-        statusEl.textContent = `Probando conexión con ${next.odooUrl} (${next.db})...`;
+        if (next.mode === 'facturascripts') {
+          statusEl.textContent = `Probando conexión con FacturaScripts en ${next.fsUrl}...`;
+        } else if (next.mode === 'odoo') {
+          statusEl.textContent = `Probando conexión con ${next.odooUrl} (${next.db})...`;
+        } else {
+          statusEl.textContent = 'Comprobando Modo Demo local...';
+        }
         try {
           const res = await this.odoo.authenticate();
-          const vfMsg = res.verifactu?.installed
-            ? ` ⚠️ Aviso: módulo(s) VeriFactu instalados (${res.verifactu.modules.join(', ')}) — revisa Contabilidad → Ajustes para mantenerlo desactivado hasta 2028.`
-            : ' ✔ VeriFactu: no instalado (facturación estándar sin AEAT).';
           statusEl.style.color = '#15803d';
-          statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Tarifas: ${this.odoo.cachedPricelists.length} · Métodos pago: ${this.odoo.getPaymentMethods().length}.${vfMsg}`;
+          if (next.mode === 'facturascripts') {
+            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Almacén: ${this.odoo.fs.resolvedAlmacen || 'Auto'} · Serie: ${this.odoo.fs.resolvedSerie} · Tarifas: ${this.odoo.cachedPricelists.length} · Formas pago: ${this.odoo.getPaymentMethods().length}.`;
+          } else if (next.mode === 'odoo') {
+            const vfMsg = res.verifactu?.installed
+              ? ` ⚠️ Aviso: módulo(s) VeriFactu instalados (${res.verifactu.modules.join(', ')}) — revisa Contabilidad → Ajustes para mantenerlo desactivado hasta 2028.`
+              : ' ✔ VeriFactu: no instalado (facturación estándar sin AEAT).';
+            statusEl.textContent = `✔ Conectado a ${res.version} · Empresa: ${this.odoo.companyInfo.name} · Tarifas: ${this.odoo.cachedPricelists.length} · Métodos pago: ${this.odoo.getPaymentMethods().length}.${vfMsg}`;
+          } else {
+            statusEl.textContent = '✔ Modo Demo local operativo (sin servidor externo).';
+          }
         } catch (err) {
           statusEl.style.color = '#dc2626';
           statusEl.textContent = `✘ Error: ${err.message}`;
@@ -2082,7 +2140,11 @@ export class ModalManager {
 
       modal.backdrop.querySelector('#btn-cfg-test').addEventListener('click', testConn);
       modal.backdrop.querySelector('#btn-cfg-save').addEventListener('click', save);
-      modal.backdrop.querySelector('#cfg-user').focus();
+      if (modeSel.value === 'facturascripts') {
+        modal.backdrop.querySelector('#cfg-fs-url').focus();
+      } else {
+        modal.backdrop.querySelector('#cfg-user').focus();
+      }
     });
   }
 
@@ -2108,7 +2170,7 @@ export class ModalManager {
             <tr><td><kbd>F2</kbd></td><td>Buscar y reimprimir documentos recientes</td></tr>
             <tr><td><kbd>F3</kbd> / <kbd>F7</kbd> / <kbd>F8</kbd></td><td>Ir a Cliente / Descuento global rápido / Observaciones rápidas</td></tr>
             <tr><td><kbd>Ctrl+Supr</kbd></td><td>Eliminar la línea actual</td></tr>
-            <tr><td><kbd>F12</kbd></td><td>Configurar conexión con tu servidor <strong>Odoo (JSON-RPC)</strong> o volver a Modo Demo</td></tr>
+            <tr><td><kbd>F12</kbd></td><td>Configurar conexión con <strong>Odoo (JSON-RPC / JSON-2)</strong>, <strong>FacturaScripts (API v3)</strong> o volver a Modo Demo</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>Cerrar modal actual o cancelar paso</td></tr>
           </tbody>
         </table>

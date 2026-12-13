@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Odoo FastERP - Servidor ligero y proxy JSON-RPC + Odoo 19 JSON-2 (cero dependencias externas).
+FastERP - Servidor ligero y proxy para Odoo (JSON-RPC / JSON-2) y FacturaScripts (API v3).
 Uso: python3 server.py [--port 8068]
 """
 import argparse
@@ -8,6 +8,7 @@ import http.server
 import json
 import random
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -29,11 +30,13 @@ class FastERPHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _forward(self, url: str, body_bytes: bytes, extra_headers=None):
-        headers = {"Content-Type": "application/json; charset=utf-8"}
+    def _forward(self, url: str, body_bytes: bytes | None, extra_headers=None, method: str = "POST"):
+        headers = {}
+        if body_bytes is not None:
+            headers["Content-Type"] = "application/json; charset=utf-8"
         if extra_headers:
             headers.update(extra_headers)
-        req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=25) as resp:
                 self._send_json(resp.status, resp.read())
@@ -42,15 +45,15 @@ class FastERPHandler(http.server.SimpleHTTPRequestHandler):
             if err_raw:
                 self._send_json(exc.code, err_raw)
             else:
-                body = json.dumps({"message": f"Odoo HTTP {exc.code}: {exc}"}).encode("utf-8")
+                body = json.dumps({"message": f"HTTP {exc.code}: {exc}"}).encode("utf-8")
                 self._send_json(exc.code, body)
         except Exception as exc:
-            body = json.dumps({"error": {"message": f"Error conectando con Odoo: {exc}"}}).encode("utf-8")
+            body = json.dumps({"error": {"message": f"Error conectando con servidor remoto: {exc}"}}).encode("utf-8")
             self._send_json(502, body)
 
     def do_GET(self):
         if self.path == "/api/health":
-            self._send_json(200, b'{"ok":true,"runtime":"python3","odoo19":true}')
+            self._send_json(200, b'{"ok":true,"runtime":"python3","odoo19":true,"facturascripts":true}')
             return
         super().do_GET()
 
@@ -91,6 +94,49 @@ class FastERPHandler(http.server.SimpleHTTPRequestHandler):
                 headers["X-Odoo-Database"] = db
             body_bytes = json.dumps(data.get("body") or {}).encode("utf-8")
             self._forward(f"{odoo_url}/json/2/{model}/{method}", body_bytes, headers)
+            return
+
+        if self.path == "/api/facturascripts/request":
+            fs_url = str(data.get("fsUrl", "")).strip().rstrip("/")
+            if fs_url.endswith("/api/3"):
+                fs_url = fs_url[:-6].rstrip("/")
+            endpoint = str(data.get("endpoint", "")).strip().lstrip("/")
+            http_method = str(data.get("method", "GET")).strip().upper() or "GET"
+            api_key = str(data.get("apiKey", "")).strip()
+            if not fs_url or not endpoint:
+                self._send_json(400, b'{"error":{"message":"Faltan fsUrl o endpoint"}}')
+                return
+
+            target_url = f"{fs_url}/api/3/{endpoint}"
+            query = data.get("query")
+            if isinstance(query, dict):
+                q_pairs = []
+                for k, v in query.items():
+                    if v is None:
+                        continue
+                    q_pairs.append((str(k), json.dumps(v) if isinstance(v, (dict, list)) else str(v)))
+                if q_pairs:
+                    target_url += "?" + urllib.parse.urlencode(q_pairs)
+
+            headers = {"Token": api_key, "Accept": "application/json"}
+            body_bytes = None
+            if http_method in ("POST", "PUT", "PATCH"):
+                form = data.get("form")
+                f_pairs = []
+                if isinstance(form, dict):
+                    for k, v in form.items():
+                        if v is None:
+                            continue
+                        if isinstance(v, (dict, list)):
+                            f_pairs.append((str(k), json.dumps(v)))
+                        elif isinstance(v, bool):
+                            f_pairs.append((str(k), "1" if v else "0"))
+                        else:
+                            f_pairs.append((str(k), str(v)))
+                body_bytes = urllib.parse.urlencode(f_pairs).encode("utf-8")
+                headers["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8"
+
+            self._forward(target_url, body_bytes, headers, method=http_method)
             return
 
         self._send_json(404, b'{"error":{"message":"Endpoint no encontrado"}}')

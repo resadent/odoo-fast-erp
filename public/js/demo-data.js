@@ -511,10 +511,10 @@ export const DEMO_PURCHASE_HISTORY = [
 ];
 
 export const DOC_TYPES = [
-  { id: 'invoice', label: 'Factura', title: 'Factura de venta', serie: '2026/FAC', odooModel: 'account.move', isTpv: false },
-  { id: 'simplified', label: 'Fra. S.', title: 'Factura Simplificada (TPV)', serie: '2026/FS', odooModel: 'account.move', isTpv: true },
-  { id: 'delivery', label: 'Albarán', title: 'Albarán de venta', serie: '2026/ALB', odooModel: 'sale.order + stock.picking', isTpv: false },
-  { id: 'order', label: 'Pedido', title: 'Pedido de venta', serie: '2026/PED', odooModel: 'sale.order', isTpv: false },
-  { id: 'proforma', label: 'Proforma', title: 'Factura Proforma', serie: '2026/PRO', odooModel: 'sale.order', isTpv: false },
-  { id: 'quotation', label: 'Presupuesto', title: 'Presupuesto de venta', serie: '2026/PRE', odooModel: 'sale.order', isTpv: false },
+  { id: 'invoice', label: 'Factura', title: 'Factura de venta', serie: '2026/FAC', odooModel: 'account.move', fsModel: 'crearFacturaCliente', isTpv: false },
+  { id: 'simplified', label: 'Fra. S.', title: 'Factura Simplificada (TPV)', serie: '2026/FS', odooModel: 'account.move', fsModel: 'crearFacturaCliente (TPV)', isTpv: true },
+  { id: 'delivery', label: 'Albarán', title: 'Albarán de venta', serie: '2026/ALB', odooModel: 'sale.order + stock.picking', fsModel: 'crearAlbaranCliente', isTpv: false },
+  { id: 'order', label: 'Pedido', title: 'Pedido de venta', serie: '2026/PED', odooModel: 'sale.order', fsModel: 'crearPedidoCliente', isTpv: false },
+  { id: 'proforma', label: 'Proforma', title: 'Factura Proforma', serie: '2026/PRO', odooModel: 'sale.order', fsModel: 'crearPresupuestoCliente (Proforma)', isTpv: false },
+  { id: 'quotation', label: 'Presupuesto', title: 'Presupuesto de venta', serie: '2026/PRE', odooModel: 'sale.order', fsModel: 'crearPresupuestoCliente', isTpv: false },
 ];

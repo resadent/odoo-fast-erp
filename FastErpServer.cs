@@ -55,10 +55,11 @@ namespace OdooFastErp
 
             string url = "http://127.0.0.1:" + port + "/";
             Console.WriteLine("==========================================================");
-            Console.WriteLine("  Odoo FastERP - Servidor Nativo C# Multihilo (Odoo 19)");
+            Console.WriteLine("  FastERP - Servidor Nativo C# Multihilo (Odoo & FacturaScripts)");
             Console.WriteLine("  URL: " + url);
-            Console.WriteLine("  Proxy JSON-RPC: " + url + "api/odoo/jsonrpc");
-            Console.WriteLine("  Proxy JSON-2:   " + url + "api/odoo/json2");
+            Console.WriteLine("  Proxy Odoo JSON-RPC:  " + url + "api/odoo/jsonrpc");
+            Console.WriteLine("  Proxy Odoo JSON-2:    " + url + "api/odoo/json2");
+            Console.WriteLine("  Proxy FacturaScripts: " + url + "api/facturascripts/request");
             Console.WriteLine("  Pulsa Ctrl+C para detener.");
             Console.WriteLine("==========================================================");
 
@@ -98,7 +99,7 @@ namespace OdooFastErp
                     if (req.Path == "/api/health")
                     {
                         WriteResponse(stream, 200, "OK", "application/json; charset=utf-8",
-                            Encoding.UTF8.GetBytes("{\"ok\":true,\"runtime\":\"csharp-multithreaded\",\"odoo19\":true}"));
+                            Encoding.UTF8.GetBytes("{\"ok\":true,\"runtime\":\"csharp-multithreaded\",\"odoo19\":true,\"facturascripts\":true}"));
                         return;
                     }
 
@@ -111,6 +112,12 @@ namespace OdooFastErp
                     if (req.Path == "/api/odoo/json2" && req.Method == "POST")
                     {
                         HandleJson2Proxy(stream, req.Body);
+                        return;
+                    }
+
+                    if (req.Path == "/api/facturascripts/request" && req.Method == "POST")
+                    {
+                        HandleFacturaScriptsProxy(stream, req.Body);
                         return;
                     }
 
@@ -200,11 +207,90 @@ namespace OdooFastErp
             }
         }
 
+        private static void HandleFacturaScriptsProxy(NetworkStream stream, string body)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+            try
+            {
+                var payload = serializer.Deserialize<Dictionary<string, object>>(body);
+                string fsUrl = payload != null && payload.ContainsKey("fsUrl") ? Convert.ToString(payload["fsUrl"]).Trim().TrimEnd('/') : "";
+                if (fsUrl.EndsWith("/api/3", StringComparison.OrdinalIgnoreCase))
+                {
+                    fsUrl = fsUrl.Substring(0, fsUrl.Length - 6).TrimEnd('/');
+                }
+                string endpoint = payload != null && payload.ContainsKey("endpoint") ? Convert.ToString(payload["endpoint"]).Trim().TrimStart('/') : "";
+                string httpMethod = payload != null && payload.ContainsKey("method") ? Convert.ToString(payload["method"]).Trim().ToUpperInvariant() : "GET";
+                if (string.IsNullOrWhiteSpace(httpMethod)) httpMethod = "GET";
+                string apiKey = payload != null && payload.ContainsKey("apiKey") ? Convert.ToString(payload["apiKey"]).Trim() : "";
+
+                if (string.IsNullOrWhiteSpace(fsUrl) || string.IsNullOrWhiteSpace(endpoint))
+                {
+                    WriteJsonError(stream, 400, "Faltan fsUrl o endpoint");
+                    return;
+                }
+
+                string targetUrl = fsUrl + "/api/3/" + endpoint;
+                if (payload.ContainsKey("query") && payload["query"] is Dictionary<string, object>)
+                {
+                    string q = BuildUrlEncodedPairs((Dictionary<string, object>)payload["query"], serializer);
+                    if (!string.IsNullOrEmpty(q)) targetUrl += "?" + q;
+                }
+
+                string formBody = "";
+                if ((httpMethod == "POST" || httpMethod == "PUT" || httpMethod == "PATCH") &&
+                    payload.ContainsKey("form") && payload["form"] is Dictionary<string, object>)
+                {
+                    formBody = BuildUrlEncodedPairs((Dictionary<string, object>)payload["form"], serializer);
+                }
+
+                var headers = new Dictionary<string, string>
+                {
+                    { "Token", apiKey },
+                    { "Accept", "application/json" }
+                };
+
+                ForwardResult res = ForwardRequest(targetUrl, httpMethod, formBody, "application/x-www-form-urlencoded; charset=utf-8", headers);
+                WriteResponse(stream, res.StatusCode, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(res.Body));
+            }
+            catch (Exception ex)
+            {
+                WriteJsonError(stream, 502, "Error proxy FacturaScripts: " + ex.Message);
+            }
+        }
+
+        private static string BuildUrlEncodedPairs(Dictionary<string, object> dict, JavaScriptSerializer serializer)
+        {
+            var parts = new List<string>();
+            foreach (var kv in dict)
+            {
+                if (kv.Value == null) continue;
+                string valStr;
+                if (kv.Value is bool)
+                {
+                    valStr = ((bool)kv.Value) ? "1" : "0";
+                }
+                else if (kv.Value is string || kv.Value.GetType().IsPrimitive || kv.Value is decimal)
+                {
+                    valStr = Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture);
+                }
+                else
+                {
+                    valStr = serializer.Serialize(kv.Value);
+                }
+                parts.Add(Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(valStr ?? ""));
+            }
+            return string.Join("&", parts);
+        }
+
         private static ForwardResult ForwardPost(string targetUrl, string jsonBody, Dictionary<string, string> extraHeaders)
         {
+            return ForwardRequest(targetUrl, "POST", jsonBody, "application/json; charset=utf-8", extraHeaders);
+        }
+
+        private static ForwardResult ForwardRequest(string targetUrl, string method, string bodyText, string contentType, Dictionary<string, string> extraHeaders)
+        {
             var req = (HttpWebRequest)WebRequest.Create(targetUrl);
-            req.Method = "POST";
-            req.ContentType = "application/json; charset=utf-8";
+            req.Method = method;
             req.KeepAlive = true;
             req.Timeout = 25000;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
@@ -217,11 +303,15 @@ namespace OdooFastErp
                 }
             }
 
-            byte[] data = Encoding.UTF8.GetBytes(jsonBody);
-            req.ContentLength = data.Length;
-            using (Stream reqStream = req.GetRequestStream())
+            if (method == "POST" || method == "PUT" || method == "PATCH")
             {
-                reqStream.Write(data, 0, data.Length);
+                req.ContentType = contentType;
+                byte[] data = Encoding.UTF8.GetBytes(bodyText ?? "");
+                req.ContentLength = data.Length;
+                using (Stream reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(data, 0, data.Length);
+                }
             }
 
             try
@@ -254,7 +344,7 @@ namespace OdooFastErp
                     var ser = new JavaScriptSerializer();
                     errText = ser.Serialize(new Dictionary<string, object>
                     {
-                        { "error", new Dictionary<string, object> { { "message", "Error conectando con Odoo (" + targetUrl + "): " + wex.Message } } }
+                        { "error", new Dictionary<string, object> { { "message", "Error conectando con (" + targetUrl + "): " + wex.Message } } }
                     });
                 }
                 return new ForwardResult { StatusCode = status, Body = errText };

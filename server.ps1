@@ -28,10 +28,11 @@ try {
 
 $Url = "http://127.0.0.1:$Port/"
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  Odoo FastERP - Interfaz 100% Teclado (Odoo 19 ready)" -ForegroundColor Cyan
+Write-Host "  FastERP - Interfaz 100% Teclado (Odoo & FacturaScripts)" -ForegroundColor Cyan
 Write-Host "  URL: $Url" -ForegroundColor Green
-Write-Host "  Proxy JSON-RPC: ${Url}api/odoo/jsonrpc" -ForegroundColor Gray
-Write-Host "  Proxy JSON-2:   ${Url}api/odoo/json2" -ForegroundColor Gray
+Write-Host "  Proxy Odoo JSON-RPC:  ${Url}api/odoo/jsonrpc" -ForegroundColor Gray
+Write-Host "  Proxy Odoo JSON-2:    ${Url}api/odoo/json2" -ForegroundColor Gray
+Write-Host "  Proxy FacturaScripts: ${Url}api/facturascripts/request" -ForegroundColor Gray
 Write-Host "  Pulsa Ctrl+C para detener el servidor." -ForegroundColor Yellow
 Write-Host "==========================================================" -ForegroundColor Cyan
 
@@ -60,24 +61,28 @@ function Write-HttpResponse {
     $Stream.Flush()
 }
 
-function Invoke-OdooForward {
+function Invoke-HttpForward {
     param(
         [string]$TargetUrl,
-        [string]$JsonBody,
+        [string]$Method = "POST",
+        [string]$BodyText = "",
+        [string]$ContentType = "application/json; charset=utf-8",
         [hashtable]$ExtraHeaders = @{}
     )
     $WebReq = [System.Net.HttpWebRequest]::Create($TargetUrl)
-    $WebReq.Method = "POST"
-    $WebReq.ContentType = "application/json; charset=utf-8"
+    $WebReq.Method = $Method
     $WebReq.Timeout = 25000
     foreach ($k in $ExtraHeaders.Keys) {
         $WebReq.Headers.Add($k, $ExtraHeaders[$k])
     }
-    $PostBytes = [System.Text.Encoding]::UTF8.GetBytes($JsonBody)
-    $WebReq.ContentLength = $PostBytes.Length
-    $ReqStream = $WebReq.GetRequestStream()
-    $ReqStream.Write($PostBytes, 0, $PostBytes.Length)
-    $ReqStream.Close()
+    if ($Method -in @("POST", "PUT", "PATCH")) {
+        $WebReq.ContentType = $ContentType
+        $PostBytes = [System.Text.Encoding]::UTF8.GetBytes($BodyText)
+        $WebReq.ContentLength = $PostBytes.Length
+        $ReqStream = $WebReq.GetRequestStream()
+        $ReqStream.Write($PostBytes, 0, $PostBytes.Length)
+        $ReqStream.Close()
+    }
 
     try {
         $WebResp = $WebReq.GetResponse()
@@ -99,10 +104,19 @@ function Invoke-OdooForward {
             } catch {}
         }
         if ([string]::IsNullOrWhiteSpace($ErrText)) {
-            $ErrText = (@{ error = @{ message = "Error conectando con Odoo ($TargetUrl): $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+            $ErrText = (@{ error = @{ message = "Error conectando con ($TargetUrl): $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
         }
         return @{ Status = $ErrStatus; Body = $ErrText }
     }
+}
+
+function Invoke-OdooForward {
+    param(
+        [string]$TargetUrl,
+        [string]$JsonBody,
+        [hashtable]$ExtraHeaders = @{}
+    )
+    return Invoke-HttpForward -TargetUrl $TargetUrl -Method "POST" -BodyText $JsonBody -ContentType "application/json; charset=utf-8" -ExtraHeaders $ExtraHeaders
 }
 
 function Read-HttpRequest {
@@ -178,7 +192,7 @@ try {
             $Path = $Req.Path
 
             if ($Path -eq "/api/health") {
-                $Bytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"runtime":"powershell-tcp","odoo19":true}')
+                $Bytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"runtime":"powershell-tcp","odoo19":true,"facturascripts":true}')
                 Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" $Bytes
                 continue
             }
@@ -237,6 +251,68 @@ try {
                     Write-HttpResponse $Stream $Result.Status "OK" "application/json; charset=utf-8" $RespBytes
                 } catch {
                     $SafeErr = (@{ message = "Error proxy Odoo 19 JSON-2: $($_.Exception.Message)" } | ConvertTo-Json -Compress)
+                    $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes($SafeErr)
+                    Write-HttpResponse $Stream 502 "Bad Gateway" "application/json; charset=utf-8" $ErrBytes
+                }
+                continue
+            }
+
+            # Proxy nativo para API REST v3 de FacturaScripts (/api/3/<endpoint>)
+            if ($Path -eq "/api/facturascripts/request" -and $Req.Method -eq "POST") {
+                try {
+                    $Payload = $Req.Body | ConvertFrom-Json
+                    $FsUrl = (($Payload.fsUrl -as [string]) + "").Trim().TrimEnd("/")
+                    if ($FsUrl.EndsWith("/api/3")) { $FsUrl = $FsUrl.Substring(0, $FsUrl.Length - 6).TrimEnd("/") }
+                    $Endpoint = (($Payload.endpoint -as [string]) + "").Trim().TrimStart("/")
+                    $HttpMethod = if ($Payload.method) { ($Payload.method -as [string]).Trim().ToUpper() } else { "GET" }
+                    $ApiKey = if ($Payload.apiKey) { ($Payload.apiKey -as [string]).Trim() } else { "" }
+
+                    if ([string]::IsNullOrWhiteSpace($FsUrl) -or [string]::IsNullOrWhiteSpace($Endpoint)) {
+                        $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes('{"error":{"message":"Faltan parametros fsUrl o endpoint"}}')
+                        Write-HttpResponse $Stream 400 "Bad Request" "application/json; charset=utf-8" $ErrBytes
+                        continue
+                    }
+
+                    $TargetUrl = "$FsUrl/api/3/$Endpoint"
+                    if ($null -ne $Payload.query) {
+                        $QParts = New-Object System.Collections.Generic.List[string]
+                        foreach ($prop in $Payload.query.PSObject.Properties) {
+                            if ($null -eq $prop.Value) { continue }
+                            $valStr = if ($prop.Value -is [string] -or $prop.Value -is [ValueType]) {
+                                [string]$prop.Value
+                            } else {
+                                $prop.Value | ConvertTo-Json -Depth 20 -Compress
+                            }
+                            $QParts.Add("$([Uri]::EscapeDataString($prop.Name))=$([Uri]::EscapeDataString($valStr))")
+                        }
+                        if ($QParts.Count -gt 0) {
+                            $TargetUrl = $TargetUrl + "?" + ($QParts -join "&")
+                        }
+                    }
+
+                    $FormEncoded = ""
+                    if ($HttpMethod -in @("POST", "PUT", "PATCH") -and $null -ne $Payload.form) {
+                        $FParts = New-Object System.Collections.Generic.List[string]
+                        foreach ($prop in $Payload.form.PSObject.Properties) {
+                            if ($null -eq $prop.Value) { continue }
+                            $valStr = if ($prop.Value -is [bool]) {
+                                if ($prop.Value) { "1" } else { "0" }
+                            } elseif ($prop.Value -is [string] -or $prop.Value -is [ValueType]) {
+                                [string]$prop.Value
+                            } else {
+                                $prop.Value | ConvertTo-Json -Depth 20 -Compress
+                            }
+                            $FParts.Add("$([Uri]::EscapeDataString($prop.Name))=$([Uri]::EscapeDataString($valStr))")
+                        }
+                        $FormEncoded = $FParts -join "&"
+                    }
+
+                    $Extra = @{ "Token" = $ApiKey; "Accept" = "application/json" }
+                    $Result = Invoke-HttpForward -TargetUrl $TargetUrl -Method $HttpMethod -BodyText $FormEncoded -ContentType "application/x-www-form-urlencoded; charset=utf-8" -ExtraHeaders $Extra
+                    $RespBytes = [System.Text.Encoding]::UTF8.GetBytes($Result.Body)
+                    Write-HttpResponse $Stream $Result.Status "OK" "application/json; charset=utf-8" $RespBytes
+                } catch {
+                    $SafeErr = (@{ error = @{ message = "Error proxy FacturaScripts: $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
                     $ErrBytes = [System.Text.Encoding]::UTF8.GetBytes($SafeErr)
                     Write-HttpResponse $Stream 502 "Bad Gateway" "application/json; charset=utf-8" $ErrBytes
                 }

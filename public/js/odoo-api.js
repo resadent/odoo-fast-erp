@@ -1,4 +1,4 @@
-// Capa de conexión transparente: Odoo 19 (JSON-RPC + API JSON-2 nativa) + Modo Demo local
+// Capa de conexión transparente: Odoo 19 (JSON-RPC + API JSON-2) + FacturaScripts (API v3) + Modo Demo local
 import {
   DEMO_CUSTOMERS,
   DEMO_PRODUCTS,
@@ -8,6 +8,7 @@ import {
   DEMO_COMPANY,
   DOC_TYPES,
 } from './demo-data.js';
+import { FacturaScriptsAdapter } from './facturascripts-api.js';
 
 const STORAGE_CONFIG_KEY = 'odoo_fasterp_config_v2';
 const STORAGE_DOCS_KEY = 'odoo_fasterp_demo_docs_v1';
@@ -33,26 +34,33 @@ export class OdooClient {
     this._productsPromise = null;
     this.companyInfo = { ...DEMO_COMPANY };
     this.demoSalesHistory = [...DEMO_SALES_HISTORY];
+    this.fs = new FacturaScriptsAdapter(this);
   }
 
   loadConfig() {
-    try {
-      const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    // Configuración por defecto para conectar con un servidor Odoo local o en red
-    return {
-      mode: 'demo', // 'demo' | 'odoo'
+    const defaults = {
+      mode: 'demo', // 'demo' | 'odoo' | 'facturascripts'
       protocol: 'jsonrpc', // 'jsonrpc' (Usuario + Contraseña o API Key) | 'json2' (Odoo 19 Bearer API Key)
       odooUrl: 'http://localhost:8069',
       db: 'odoo-db',
       username: 'admin',
       apiKey: '',
+      fsUrl: 'http://localhost:8000',
+      fsApiKey: '',
+      fsCodAlmacen: '',
+      fsCodSerie: '',
+      fsCodSerieSimplified: '',
       useProxy: true,
       disableVerifactu: true, // Sin VeriFactu hasta 2028
       defaultCustomerCode: '000001',
       showKeystrokeHud: true,
     };
+    try {
+      const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
+      if (raw) return { ...defaults, ...JSON.parse(raw) };
+    } catch {}
+    // Configuración por defecto para conectar con un servidor Odoo, FacturaScripts o Demo
+    return defaults;
   }
 
   saveConfig(newConfig) {
@@ -70,13 +78,22 @@ export class OdooClient {
     this._preloadPromise = null;
     this._customersPromise = null;
     this._productsPromise = null;
+    if (this.fs) this.fs.resetCaches();
     try {
       localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(this.config));
     } catch {}
   }
 
+  isOdoo() {
+    return this.config.mode === 'odoo';
+  }
+
+  isFacturaScripts() {
+    return this.config.mode === 'facturascripts';
+  }
+
   isDemo() {
-    return this.config.mode !== 'odoo';
+    return !this.isOdoo() && !this.isFacturaScripts();
   }
 
   isTauri() {
@@ -194,6 +211,9 @@ export class OdooClient {
       this.serverVersion = 'Demo Local';
       this.verifactuStatus = { checked: true, installed: false, modules: [] };
       return { uid: 1, version: this.serverVersion, verifactu: this.verifactuStatus };
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.authenticate();
     }
 
     // Obtener versión de Odoo
@@ -433,6 +453,9 @@ export class OdooClient {
     if (this.isDemo()) {
       return DEMO_CUSTOMERS;
     }
+    if (this.isFacturaScripts()) {
+      return this.fs.getCustomers(forceRefresh);
+    }
     if (this.cachedCustomers && !forceRefresh) return this.cachedCustomers;
     if (this._customersPromise && !forceRefresh) return this._customersPromise;
 
@@ -525,6 +548,9 @@ export class OdooClient {
         lastDeliveryDate: customer.lastDeliveryDate || '-',
       };
     }
+    if (this.isFacturaScripts()) {
+      return this.fs.getCustomerStatus(customer);
+    }
     const cached = this.customerStatusCache.get(customer.id);
     if (cached && Date.now() - cached.ts < 60000) {
       return cached.data;
@@ -558,6 +584,9 @@ export class OdooClient {
   async getProducts(forceRefresh = false) {
     if (this.isDemo()) {
       return DEMO_PRODUCTS;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getProducts(forceRefresh);
     }
     if (this.cachedProducts && !forceRefresh) return this.cachedProducts;
     if (this._productsPromise && !forceRefresh) return this._productsPromise;
@@ -717,6 +746,9 @@ export class OdooClient {
   }
 
   async hydrateProductStockInBackground() {
+    if (this.isFacturaScripts()) {
+      return this.fs.hydrateProductStockInBackground();
+    }
     if (this.isDemo() || this._stockHydrating || !this.cachedProducts || this.cachedProducts.length === 0) return;
     this._stockHydrating = true;
     try {
@@ -748,6 +780,9 @@ export class OdooClient {
       return this.demoSalesHistory
         .filter((h) => h.productId === productId && (customerId ? h.customerId === customerId : true))
         .sort((a, b) => b.date.localeCompare(a.date));
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getProductSalesHistory(productId, customerId);
     }
 
     const domain = [
@@ -810,6 +845,9 @@ export class OdooClient {
       return DEMO_PURCHASE_HISTORY.filter((h) => h.productId === productId).sort((a, b) =>
         b.date.localeCompare(a.date)
       );
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getProductPurchaseHistory(productId);
     }
 
     try {
@@ -1001,6 +1039,10 @@ export class OdooClient {
         }
       }
       return { id: record.id, ref: docRef, model: `DEMO (${doc.type.odooModel})`, record };
+    }
+
+    if (this.isFacturaScripts()) {
+      return this.fs.saveDocument(doc, totals, paymentInfo);
     }
 
     // MODO ODOO 19 LIVE (sin VeriFactu: facturación estándar + baja real de stock)
@@ -1224,6 +1266,9 @@ export class OdooClient {
   async getRecentDocuments() {
     if (this.isDemo()) {
       return this.getDemoSavedDocuments();
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getRecentDocuments();
     }
     const results = [];
     try {

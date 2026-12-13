@@ -23,6 +23,7 @@ let parkedDocs = loadParkedDocuments();
 
 // Referencias DOM
 const dom = {
+  brandBadge: document.getElementById('brand-badge'),
   topCompany: document.getElementById('top-company'),
   topFiscal: document.getElementById('top-fiscal'),
   topStation: document.getElementById('top-station'),
@@ -91,10 +92,21 @@ function updateConnectionBadge() {
   dom.topStation.textContent = `${odoo.companyInfo.station} · ${odoo.companyInfo.user}`;
 
   if (odoo.isDemo()) {
+    if (dom.brandBadge) dom.brandBadge.textContent = 'DEMO';
     dom.btnConfigOdoo.classList.remove('live');
     dom.btnConfigOdoo.classList.add('demo');
     dom.connLabel.textContent = 'MODO DEMO';
+  } else if (odoo.isFacturaScripts()) {
+    if (dom.brandBadge) dom.brandBadge.textContent = 'FS';
+    dom.btnConfigOdoo.classList.remove('demo');
+    dom.btnConfigOdoo.classList.add('live');
+    let hostLabel = odoo.config.fsUrl || 'FacturaScripts';
+    try {
+      hostLabel = new URL(odoo.config.fsUrl).host || hostLabel;
+    } catch {}
+    dom.connLabel.textContent = `FS: ${hostLabel}`;
   } else {
+    if (dom.brandBadge) dom.brandBadge.textContent = 'ODOO';
     dom.btnConfigOdoo.classList.remove('demo');
     dom.btnConfigOdoo.classList.add('live');
     dom.connLabel.textContent = `ODOO: ${odoo.config.db}`;
@@ -154,7 +166,9 @@ function renderHeader() {
   dom.docTypeBadge.textContent = doc.type.label.toUpperCase();
   dom.docTypeBadge.classList.toggle('tpv', doc.type.isTpv);
   dom.docTypeTitle.textContent = doc.type.title;
-  dom.docOdooModel.textContent = `Odoo: ${doc.type.odooModel}`;
+  dom.docOdooModel.textContent = odoo.isFacturaScripts()
+    ? `FacturaScripts: ${doc.type.fsModel || doc.type.odooModel}`
+    : `Odoo: ${doc.type.odooModel}`;
   dom.hkFinalizeLabel.textContent = doc.type.isTpv ? 'Cobrar (TPV)' : 'Cerrar Doc';
 
   dom.wrapDeliveryDate.classList.toggle('hidden', doc.type.isTpv);
@@ -407,6 +421,7 @@ function applyProductToLine(row, product) {
   line.price = getPriceForCustomer(product, doc.customer);
   line.discount = 0;
   line.taxRate = product.taxRate ?? 21;
+  line.codimpuesto = product.codimpuesto || null;
   line.cost = Number(product.cost || 0);
   line.originalCost = Number(product.cost || 0);
   line.costModified = false;
@@ -836,14 +851,14 @@ async function parkedDocsFlow() {
   }
 }
 
-// CONFIGURACIÓN ODOO 19 (F12)
+// CONFIGURACIÓN ERP (ODOO / FACTURASCRIPTS) (F12)
 async function configOdooFlow() {
   const next = await modals.openOdooConfigModal();
   if (next) {
     updateConnectionBadge();
     if (next.mode === 'odoo') {
       try {
-        showToast(`Conectando con Odoo 19 (${next.odooUrl} / ${next.db})...`, 'info');
+        showToast(`Conectando con Odoo (${next.odooUrl} / ${next.db})...`, 'info');
         const info = await odoo.authenticate();
         updateConnectionBadge();
         await initNewDocument(doc.type, false);
@@ -853,7 +868,18 @@ async function configOdooFlow() {
         }
         return;
       } catch (err) {
-        showToast(`Error autenticando en Odoo 19: ${err.message}`, 'error');
+        showToast(`Error autenticando en Odoo: ${err.message}`, 'error');
+      }
+    } else if (next.mode === 'facturascripts') {
+      try {
+        showToast(`Conectando con FacturaScripts (${next.fsUrl})...`, 'info');
+        const info = await odoo.authenticate();
+        updateConnectionBadge();
+        await initNewDocument(doc.type, false);
+        showToast(`✔ Conectado a ${info.version} (${odoo.companyInfo.name}).`, 'success');
+        return;
+      } catch (err) {
+        showToast(`Error autenticando en FacturaScripts: ${err.message}`, 'error');
       }
     } else {
       await initNewDocument(doc.type, false);

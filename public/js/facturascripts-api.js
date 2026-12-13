@@ -1,0 +1,839 @@
+// Capa de conexión transparente para FacturaScripts API REST v3 (/api/3/*)
+
+export function normalizeFsBase(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  return clean.replace(/\/api\/3$/i, '').replace(/\/+$/, '');
+}
+
+export function normalizeFsDate(val) {
+  if (!val) return '';
+  const str = String(val).trim();
+  const datePart = str.split(' ')[0].split('T')[0];
+  const dmy = /^(\d{2})-(\d{2})-(\d{4})$/.exec(datePart);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  }
+  return datePart;
+}
+
+function toBool(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  const s = String(v ?? '').trim().toLowerCase();
+  return s === '1' || s === 'true' || s === 'yes' || s === 'si';
+}
+
+export class FacturaScriptsAdapter {
+  constructor(client) {
+    this.client = client;
+    this.resetCaches();
+  }
+
+  resetCaches() {
+    this.cachedTarifas = [];
+    this.taxByCode = new Map();
+    this.codeByRate = new Map();
+    this.familyByCode = new Map();
+    this.resolvedAlmacen = '';
+    this.resolvedSerie = 'A';
+    this.resolvedSerieSimplified = 'A';
+  }
+
+  async request(method, endpoint, { query = null, form = null } = {}) {
+    const cfg = this.client.config;
+    const base = normalizeFsBase(cfg.fsUrl);
+    const cleanEndpoint = String(endpoint || '').trim().replace(/^\/+/, '');
+    if (!base) {
+      throw new Error('Falta la URL del servidor FacturaScripts.');
+    }
+    if (!cleanEndpoint) {
+      throw new Error('Falta el endpoint de FacturaScripts.');
+    }
+
+    const httpMethod = String(method || 'GET').trim().toUpperCase();
+    const apiKey = String(cfg.fsApiKey || '').trim();
+
+    if (this.client.isTauri()) {
+      return window.__TAURI__.core.invoke('facturascripts_request', {
+        fsUrl: base,
+        method: httpMethod,
+        endpoint: cleanEndpoint,
+        apiKey,
+        query: query || null,
+        form: form || null,
+      });
+    }
+
+    if (cfg.useProxy !== false) {
+      const res = await fetch('/api/facturascripts/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fsUrl: base,
+          method: httpMethod,
+          endpoint: cleanEndpoint,
+          apiKey,
+          query: query || undefined,
+          form: form || undefined,
+        }),
+      });
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      if (!res.ok) {
+        throw new Error(this.formatHttpError(res.status, data, text));
+      }
+      return data;
+    }
+
+    // Llamada directa desde navegador (requiere CORS habilitado en FacturaScripts)
+    let url = `${base}/api/3/${cleanEndpoint}`;
+    if (query && typeof query === 'object') {
+      const sp = new URLSearchParams();
+      for (const [k, v] of Object.entries(query)) {
+        if (v === null || v === undefined) continue;
+        sp.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      }
+      const qs = sp.toString();
+      if (qs) url += `?${qs}`;
+    }
+
+    const headers = {
+      Token: apiKey,
+      Accept: 'application/json',
+    };
+    const fetchOpts = { method: httpMethod, headers };
+
+    if (['POST', 'PUT', 'PATCH'].includes(httpMethod) && form && typeof form === 'object') {
+      const bodyParams = new URLSearchParams();
+      for (const [k, v] of Object.entries(form)) {
+        if (v === null || v === undefined) continue;
+        if (typeof v === 'boolean') {
+          bodyParams.append(k, v ? '1' : '0');
+        } else if (typeof v === 'object') {
+          bodyParams.append(k, JSON.stringify(v));
+        } else {
+          bodyParams.append(k, String(v));
+        }
+      }
+      headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+      fetchOpts.body = bodyParams.toString();
+    }
+
+    const res = await fetch(url, fetchOpts);
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    if (!res.ok) {
+      throw new Error(this.formatHttpError(res.status, data, text));
+    }
+    return data;
+  }
+
+  formatHttpError(status, data, rawText) {
+    const apiMsg =
+      (typeof data?.error === 'string' && data.error) ||
+      data?.error?.message ||
+      data?.message ||
+      '';
+    if (status === 401) {
+      return apiMsg || 'HTTP 401: Token de FacturaScripts inválido, ausente o desactivado.';
+    }
+    if (status === 409) {
+      return apiMsg || 'HTTP 409: La API REST de FacturaScripts está desactivada o hay un conflicto de clave.';
+    }
+    return apiMsg ? `FacturaScripts HTTP ${status}: ${apiMsg}` : `FacturaScripts HTTP ${status}: ${rawText || 'Error de conexión'}`;
+  }
+
+  async fetchAll(endpoint, extraQuery = {}, idField = null, batchSize = 500) {
+    const all = [];
+    const seen = new Set();
+    let offset = 0;
+
+    while (true) {
+      const batch = await this.request('GET', endpoint, {
+        query: { ...extraQuery, limit: batchSize, offset },
+      });
+      if (!Array.isArray(batch) || batch.length === 0) break;
+
+      let added = 0;
+      for (const row of batch) {
+        if (idField && row && row[idField] !== undefined && row[idField] !== null) {
+          const key = String(row[idField]);
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        all.push(row);
+        added++;
+      }
+      if (added === 0 || batch.length < batchSize) break;
+      offset += batchSize;
+    }
+
+    return all;
+  }
+
+  async authenticate() {
+    const cfg = this.client.config;
+    if (!normalizeFsBase(cfg.fsUrl)) {
+      throw new Error('Introduce la URL de tu servidor FacturaScripts (ej. http://localhost:8000).');
+    }
+    if (!String(cfg.fsApiKey || '').trim()) {
+      throw new Error('FacturaScripts API v3 requiere una Clave API / Token (Administrador → Panel de control → Claves API).');
+    }
+
+    this.resetCaches();
+
+    // Verificar acceso leyendo empresa (respaldo: clientes?limit=1 si la clave no tiene permiso sobre empresas)
+    let company = null;
+    try {
+      const companies = await this.request('GET', 'empresas', { query: { limit: 5 } });
+      if (Array.isArray(companies) && companies.length > 0) {
+        company = companies[0];
+      }
+    } catch (err) {
+      if (/401|409/.test(err.message)) throw err;
+      await this.request('GET', 'clientes', { query: { limit: 1 } });
+    }
+
+    this.client.uid = 1;
+    this.client.serverVersion = 'FacturaScripts API v3';
+    this.client.verifactuStatus = { checked: false, installed: false, modules: [] };
+    this.client.companyInfo = {
+      name: company?.nombrecorto || company?.nombre || 'FacturaScripts',
+      vat: company?.cifnif || '',
+      address: company?.direccion || '',
+      city: company?.ciudad || '',
+      phone: company?.telefono1 || company?.telefono2 || '',
+      warehouse: cfg.fsCodAlmacen || 'ALMACÉN PRINCIPAL',
+      station: 'FACTURASCRIPTS',
+      user: 'API v3',
+      fiscalYear: String(new Date().getFullYear()),
+    };
+
+    await Promise.allSettled([
+      this.loadPaymentMethods(),
+      this.loadTarifas(),
+      this.loadImpuestos(),
+      this.loadAlmacenes(),
+      this.loadSeries(),
+      this.loadFamilias(),
+    ]);
+
+    this.client.preloadCatalogs();
+
+    return {
+      uid: this.client.uid,
+      version: this.client.serverVersion,
+      verifactu: this.client.verifactuStatus,
+    };
+  }
+
+  async loadPaymentMethods() {
+    try {
+      const fps = await this.request('GET', 'formaspagos', { query: { limit: 100 } });
+      if (Array.isArray(fps) && fps.length > 0) {
+        this.client.cachedPaymentMethods = fps.map((fp, idx) => {
+          const paid = toBool(fp.pagado);
+          return {
+            id: fp.codpago,
+            codpago: fp.codpago,
+            code: fp.codpago || String(idx).padStart(3, '0'),
+            name: fp.descripcion || fp.codpago,
+            type: paid ? 'cash' : 'credit',
+            pagado: paid,
+          };
+        });
+      }
+    } catch {}
+  }
+
+  async loadTarifas() {
+    try {
+      const list = await this.request('GET', 'tarifas', { query: { limit: 100 } });
+      this.cachedTarifas = Array.isArray(list) ? list : [];
+      this.client.cachedPricelists = this.cachedTarifas.map((t) => ({
+        id: t.codtarifa,
+        name: t.nombre || t.codtarifa,
+      }));
+    } catch {
+      this.cachedTarifas = [];
+      this.client.cachedPricelists = [];
+    }
+  }
+
+  async loadImpuestos() {
+    try {
+      const list = await this.request('GET', 'impuestos', { query: { limit: 100 } });
+      this.taxByCode.clear();
+      this.codeByRate.clear();
+      for (const imp of Array.isArray(list) ? list : []) {
+        const rate = Number(imp.iva ?? 21);
+        this.taxByCode.set(imp.codimpuesto, rate);
+        // Preferir códigos estándar IVA21/IVA10/IVA4/IVA0 frente a variantes con recargo si comparten tipo
+        const existing = this.codeByRate.get(rate);
+        if (!existing || /^IVA\d+$/i.test(String(imp.codimpuesto || ''))) {
+          this.codeByRate.set(rate, imp.codimpuesto);
+        }
+      }
+    } catch {}
+  }
+
+  async loadAlmacenes() {
+    const cfgAlmacen = String(this.client.config.fsCodAlmacen || '').trim();
+    try {
+      const list = await this.request('GET', 'almacenes', { query: { limit: 50 } });
+      const almacenes = Array.isArray(list) ? list : [];
+      const match =
+        (cfgAlmacen && almacenes.find((a) => a.codalmacen === cfgAlmacen)) ||
+        almacenes[0];
+      this.resolvedAlmacen = cfgAlmacen || match?.codalmacen || '';
+      if (match?.nombre || this.resolvedAlmacen) {
+        this.client.companyInfo.warehouse = match?.nombre || this.resolvedAlmacen;
+      }
+    } catch {
+      this.resolvedAlmacen = cfgAlmacen;
+    }
+  }
+
+  async loadSeries() {
+    const cfgSerie = String(this.client.config.fsCodSerie || '').trim();
+    const cfgSerieFs = String(this.client.config.fsCodSerieSimplified || '').trim();
+    try {
+      const list = await this.request('GET', 'series', { query: { limit: 50 } });
+      const series = Array.isArray(list) ? list : [];
+      const defSerie =
+        (cfgSerie && series.find((s) => s.codserie === cfgSerie)?.codserie) ||
+        series.find((s) => s.codserie === 'A')?.codserie ||
+        series[0]?.codserie ||
+        'A';
+      const simpSerie =
+        (cfgSerieFs && series.find((s) => s.codserie === cfgSerieFs)?.codserie) ||
+        series.find((s) => /simpl|tpv|tick|fs/i.test(`${s.codserie} ${s.descripcion || ''}`))?.codserie ||
+        defSerie;
+      this.resolvedSerie = cfgSerie || defSerie;
+      this.resolvedSerieSimplified = cfgSerieFs || simpSerie;
+    } catch {
+      this.resolvedSerie = cfgSerie || 'A';
+      this.resolvedSerieSimplified = cfgSerieFs || this.resolvedSerie;
+    }
+  }
+
+  async loadFamilias() {
+    try {
+      const list = await this.fetchAll('familias', {}, 'codfamilia');
+      this.familyByCode.clear();
+      for (const f of list) {
+        this.familyByCode.set(f.codfamilia, f.descripcion || f.codfamilia);
+      }
+    } catch {}
+  }
+
+  async getCustomers(forceRefresh = false) {
+    if (this.client.cachedCustomers && !forceRefresh) return this.client.cachedCustomers;
+    if (this.client._customersPromise && !forceRefresh) return this.client._customersPromise;
+
+    this.client._customersPromise = (async () => {
+      const raw = await this.fetchAll('clientes', { 'sort[nombre]': 'ASC' }, 'codcliente');
+      const tarifaNames = new Map(this.client.cachedPricelists.map((t) => [t.id, t.name]));
+      const payNames = new Map((this.client.cachedPaymentMethods || []).map((p) => [p.codpago, p.name]));
+
+      this.client.cachedCustomers = raw
+        .filter((c) => !toBool(c.debaja))
+        .map((c) => ({
+          id: c.codcliente,
+          codcliente: c.codcliente,
+          code: c.codcliente || '',
+          name: c.razonsocial || c.nombre || '',
+          commercialName: c.nombre || c.razonsocial || '',
+          vat: c.cifnif || '',
+          address: '',
+          city: '',
+          zip: '',
+          province: '',
+          phone: c.telefono1 || c.telefono2 || '',
+          email: c.email || '',
+          pricelistId: c.codtarifa || null,
+          pricelistName: (c.codtarifa && tarifaNames.get(c.codtarifa)) || c.codtarifa || 'Tarifa General',
+          discount: 0,
+          earlyPayDiscount: 0,
+          paymentTerm: (c.codpago && payNames.get(c.codpago)) || c.codpago || 'Contado',
+          codpago: c.codpago || '',
+          balance: Number(c.riesgoalcanzado || 0),
+          pendingDeliveryTotal: 0,
+          pendingDeliveryCount: 0,
+          lastDeliveryDate: '-',
+          notes: (c.observaciones || '').trim(),
+          active: true,
+        }));
+
+      return this.client.cachedCustomers;
+    })().finally(() => {
+      this.client._customersPromise = null;
+    });
+
+    return this.client._customersPromise;
+  }
+
+  async getCustomerStatus(customer) {
+    const cacheKey = customer.codcliente || customer.id;
+    const cached = this.client.customerStatusCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 60000) {
+      return cached.data;
+    }
+
+    try {
+      const [albRes, recRes] = await Promise.allSettled([
+        this.request('GET', 'albaranclientes', {
+          query: {
+            'filter[codcliente]': cacheKey,
+            'filter[editable]': 1,
+            'sort[fecha]': 'DESC',
+            limit: 50,
+          },
+        }),
+        this.request('GET', 'reciboclientes', {
+          query: {
+            'filter[codcliente]': cacheKey,
+            'filter[pagado]': 0,
+            limit: 100,
+          },
+        }),
+      ]);
+
+      const openDeliveries =
+        albRes.status === 'fulfilled' && Array.isArray(albRes.value) ? albRes.value : [];
+      const unpaidReceipts =
+        recRes.status === 'fulfilled' && Array.isArray(recRes.value) ? recRes.value : [];
+
+      const pendingDeliveryTotal = openDeliveries.reduce((s, a) => s + Number(a.total || 0), 0);
+      const unpaidBalance =
+        unpaidReceipts.length > 0
+          ? unpaidReceipts.reduce((s, r) => s + Number(r.importe || 0), 0)
+          : Number(customer.balance || 0);
+
+      const data = {
+        balance: unpaidBalance,
+        pendingDeliveryTotal,
+        pendingDeliveryCount: openDeliveries.length,
+        lastDeliveryDate: openDeliveries[0]?.fecha ? normalizeFsDate(openDeliveries[0].fecha) : '-',
+      };
+      this.client.customerStatusCache.set(cacheKey, { ts: Date.now(), data });
+      return data;
+    } catch {
+      return {
+        balance: customer.balance || 0,
+        pendingDeliveryTotal: 0,
+        pendingDeliveryCount: 0,
+        lastDeliveryDate: '-',
+      };
+    }
+  }
+
+  computeTariffPrice(tarifa, basePrice, cost) {
+    const x = Number(tarifa.valorx || 0);
+    const y = Number(tarifa.valory || 0);
+    let price;
+    if (tarifa.aplicar === 'coste') {
+      price = cost * (1 + x / 100) + y;
+    } else {
+      price = basePrice * (1 - x / 100) - y;
+    }
+    price = Math.max(0, Math.round(price * 10000) / 10000);
+    const dto = basePrice > 0 && price <= basePrice ? ((basePrice - price) / basePrice) * 100 : 0;
+    return {
+      id: tarifa.codtarifa,
+      name: tarifa.nombre || tarifa.codtarifa,
+      dto: Number(dto.toFixed(2)),
+      price: Number(price.toFixed(2)),
+    };
+  }
+
+  async getProducts(forceRefresh = false) {
+    if (this.client.cachedProducts && !forceRefresh) return this.client.cachedProducts;
+    if (this.client._productsPromise && !forceRefresh) return this.client._productsPromise;
+
+    this.client._productsPromise = (async () => {
+      const [productsRaw, variantsRaw] = await Promise.all([
+        this.fetchAll('productos', { 'sort[referencia]': 'ASC' }, 'idproducto'),
+        this.fetchAll('variantes', {}, 'idvariante').catch(() => []),
+      ]);
+
+      const variantsByProduct = new Map();
+      for (const v of variantsRaw) {
+        if (!v || v.idproducto === undefined || v.idproducto === null) continue;
+        const pid = Number(v.idproducto);
+        if (!variantsByProduct.has(pid)) variantsByProduct.set(pid, []);
+        variantsByProduct.get(pid).push(v);
+      }
+
+      const mapped = [];
+      for (const p of productsRaw) {
+        if (toBool(p.bloqueado)) continue;
+        if (p.sevende !== undefined && !toBool(p.sevende)) continue;
+
+        const taxCode = p.codimpuesto || '';
+        const taxRate = this.taxByCode.has(taxCode) ? this.taxByCode.get(taxCode) : 21;
+        const category = (p.codfamilia && this.familyByCode.get(p.codfamilia)) || p.codfamilia || 'General';
+        const prodVariants = variantsByProduct.get(Number(p.idproducto)) || [];
+        const entries = prodVariants.length > 0 ? prodVariants : [null];
+
+        for (const v of entries) {
+          const ref = (v?.referencia || p.referencia || String(p.idproducto)).trim();
+          const basePrice = Number(v?.precio ?? p.precio ?? 0);
+          const cost = Number(v?.coste ?? 0);
+          const tariffs =
+            this.cachedTarifas.length > 0
+              ? this.cachedTarifas.map((t) => this.computeTariffPrice(t, basePrice, cost))
+              : [{ id: 'STD', name: 'Tarifa General', dto: 0, price: basePrice }];
+
+          mapped.push({
+            id: ref,
+            fsProductId: p.idproducto,
+            code: ref,
+            name: p.descripcion || ref,
+            barcode: v?.codbarras || '',
+            category,
+            supplier: p.codfabricante || '-',
+            uom: 'Ud',
+            taxRate,
+            codimpuesto: taxCode || this.codeByRate.get(taxRate) || 'IVA21',
+            cost,
+            lastPurchasePrice: cost,
+            avgPurchasePrice: cost,
+            price: basePrice,
+            stock: v && v.stockfis !== undefined ? Number(v.stockfis) : null,
+            virtualStock: null,
+            tariffs,
+          });
+        }
+      }
+
+      this.client.cachedProducts = mapped;
+      this.hydrateProductStockInBackground();
+      return this.client.cachedProducts;
+    })().finally(() => {
+      this.client._productsPromise = null;
+    });
+
+    return this.client._productsPromise;
+  }
+
+  async hydrateProductStockInBackground() {
+    if (this.client._stockHydrating || !this.client.cachedProducts || this.client.cachedProducts.length === 0) {
+      return;
+    }
+    this.client._stockHydrating = true;
+    try {
+      const query = {};
+      if (this.resolvedAlmacen) {
+        query['filter[codalmacen]'] = this.resolvedAlmacen;
+      }
+      const stocks = await this.fetchAll('stocks', query, 'idstock');
+      const byRef = new Map();
+      for (const s of stocks) {
+        const ref = String(s.referencia || '').trim();
+        if (!ref) continue;
+        const prev = byRef.get(ref) || { qty: 0, avail: 0 };
+        prev.qty += Number(s.cantidad || 0);
+        prev.avail += Number(s.disponible ?? s.cantidad ?? 0);
+        byRef.set(ref, prev);
+      }
+
+      for (const prod of this.client.cachedProducts) {
+        const st = byRef.get(prod.code);
+        if (st) {
+          prod.stock = st.qty;
+          prod.virtualStock = st.avail;
+        } else if (prod.stock === null) {
+          prod.stock = 0;
+          prod.virtualStock = 0;
+        }
+      }
+    } catch {
+      // No bloquear la interfaz si la lectura de stocks no está permitida
+    } finally {
+      this.client._stockHydrating = false;
+    }
+  }
+
+  async getProductSalesHistory(productId, customerId = null) {
+    const ref = String(productId || '').trim();
+    if (!ref) return [];
+
+    try {
+      const [lines, headers] = await Promise.all([
+        this.request('GET', 'lineafacturaclientes', {
+          query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 60 },
+        }),
+        this.request(
+          'GET',
+          'facturaclientes',
+          customerId
+            ? { query: { 'filter[codcliente]': customerId, 'sort[idfactura]': 'DESC', limit: 100 } }
+            : { query: { 'sort[idfactura]': 'DESC', limit: 100 } }
+        ).catch(() => []),
+      ]);
+
+      const headerMap = new Map();
+      for (const h of Array.isArray(headers) ? headers : []) {
+        headerMap.set(Number(h.idfactura), h);
+      }
+
+      const rows = [];
+      for (const l of Array.isArray(lines) ? lines : []) {
+        const doc = headerMap.get(Number(l.idfactura));
+        if (customerId && !doc) continue;
+        rows.push({
+          id: l.idlinea,
+          date: doc ? normalizeFsDate(doc.fecha) : '',
+          docType: 'Factura',
+          docNum: doc?.codigo || `FAC #${l.idfactura}`,
+          customerId: doc?.codcliente || customerId || null,
+          customerName: doc?.nombrecliente || '',
+          productId: ref,
+          productName: l.descripcion || ref,
+          qty: Number(l.cantidad || 0),
+          price: Number(l.pvpunitario || 0),
+          discount: Number(l.dtopor || 0),
+        });
+      }
+
+      if (rows.length > 0) return rows.slice(0, 40);
+    } catch {}
+
+    // Respaldo: líneas de albaranes
+    try {
+      const [albLines, albHeaders] = await Promise.all([
+        this.request('GET', 'lineaalbaranclientes', {
+          query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 60 },
+        }),
+        this.request(
+          'GET',
+          'albaranclientes',
+          customerId
+            ? { query: { 'filter[codcliente]': customerId, 'sort[idalbaran]': 'DESC', limit: 100 } }
+            : { query: { 'sort[idalbaran]': 'DESC', limit: 100 } }
+        ).catch(() => []),
+      ]);
+
+      const headerMap = new Map();
+      for (const h of Array.isArray(albHeaders) ? albHeaders : []) {
+        headerMap.set(Number(h.idalbaran), h);
+      }
+
+      const rows = [];
+      for (const l of Array.isArray(albLines) ? albLines : []) {
+        const doc = headerMap.get(Number(l.idalbaran));
+        if (customerId && !doc) continue;
+        rows.push({
+          id: l.idlinea,
+          date: doc ? normalizeFsDate(doc.fecha) : '',
+          docType: 'Albarán',
+          docNum: doc?.codigo || `ALB #${l.idalbaran}`,
+          customerId: doc?.codcliente || customerId || null,
+          customerName: doc?.nombrecliente || '',
+          productId: ref,
+          productName: l.descripcion || ref,
+          qty: Number(l.cantidad || 0),
+          price: Number(l.pvpunitario || 0),
+          discount: Number(l.dtopor || 0),
+        });
+      }
+      return rows.slice(0, 40);
+    } catch {
+      return [];
+    }
+  }
+
+  async getProductPurchaseHistory(productId) {
+    const ref = String(productId || '').trim();
+    if (!ref) return [];
+
+    try {
+      const [lines, headers] = await Promise.all([
+        this.request('GET', 'lineafacturaproveedores', {
+          query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 30 },
+        }),
+        this.request('GET', 'facturaproveedores', {
+          query: { 'sort[idfactura]': 'DESC', limit: 60 },
+        }).catch(() => []),
+      ]);
+
+      const headerMap = new Map();
+      for (const h of Array.isArray(headers) ? headers : []) {
+        headerMap.set(Number(h.idfactura), h);
+      }
+
+      return (Array.isArray(lines) ? lines : []).map((l) => {
+        const doc = headerMap.get(Number(l.idfactura));
+        return {
+          id: l.idlinea,
+          date: doc ? normalizeFsDate(doc.fecha) : '',
+          docNum: doc?.codigo || `FPROV #${l.idfactura}`,
+          supplier: doc?.nombre || doc?.codproveedor || '-',
+          productId: ref,
+          qty: Number(l.cantidad || 0),
+          price: Number(l.pvpunitario || 0),
+          discount: Number(l.dtopor || 0),
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async saveDocument(doc, totals, paymentInfo = null) {
+    const validLines = doc.lines.filter((l) => l.productId || l.code || l.description);
+    if (validLines.length === 0) {
+      throw new Error('El documento no contiene líneas válidas.');
+    }
+
+    const endpointMap = {
+      invoice: 'crearFacturaCliente',
+      simplified: 'crearFacturaCliente',
+      delivery: 'crearAlbaranCliente',
+      order: 'crearPedidoCliente',
+      proforma: 'crearPresupuestoCliente',
+      quotation: 'crearPresupuestoCliente',
+    };
+    const endpoint = endpointMap[doc.type.id] || 'crearFacturaCliente';
+
+    const fsLines = validLines.map((l) => {
+      const item = {
+        descripcion: l.description || l.code || 'Artículo',
+        cantidad: Number(l.qty) || 1,
+        pvpunitario: Number(l.price) || 0,
+        dtopor: Number(l.discount) || 0,
+      };
+      if (l.code) item.referencia = l.code;
+      const taxCode = l.codimpuesto || this.codeByRate.get(Number(l.taxRate ?? 21));
+      if (taxCode) item.codimpuesto = taxCode;
+      return item;
+    });
+
+    if (Number(doc.shippingCost) > 0) {
+      const shipLine = {
+        descripcion: 'Gastos de envío / Portes',
+        cantidad: 1,
+        pvpunitario: Number(doc.shippingCost),
+        dtopor: 0,
+      };
+      const vat21 = this.codeByRate.get(21);
+      if (vat21) shipLine.codimpuesto = vat21;
+      fsLines.push(shipLine);
+    }
+
+    const costNotes = validLines
+      .filter((l) => l.costModified)
+      .map((l) => `${l.code}: coste=${Number(l.cost).toFixed(2)}€, margen=${(l.subtotal - l.cost * l.qty).toFixed(2)}€`)
+      .join(' | ');
+    const extraTags = [];
+    if (doc.type.id === 'simplified') extraTags.push('[Factura Simplificada TPV]');
+    if (doc.type.id === 'proforma') extraTags.push('[PROFORMA]');
+    if (costNotes) extraTags.push(`[Costes modificados: ${costNotes}]`);
+    const observaciones = [doc.notes, ...extraTags].filter(Boolean).join('\n');
+
+    const codcliente = doc.customer?.codcliente || doc.customer?.id || doc.customer?.code;
+    if (!codcliente) {
+      throw new Error('Selecciona un cliente válido antes de guardar en FacturaScripts.');
+    }
+
+    // Serie: si el usuario no la alteró respecto a la serie local por defecto, usar la configurada en FacturaScripts
+    const defaultSerie = doc.type.serie;
+    let codserie =
+      doc.serie && doc.serie !== defaultSerie && !doc.serie.includes('/')
+        ? doc.serie
+        : doc.type.id === 'simplified'
+          ? this.resolvedSerieSimplified
+          : this.resolvedSerie;
+
+    const form = {
+      codcliente: String(codcliente),
+      fecha: doc.date,
+      lineas: JSON.stringify(fsLines),
+    };
+    if (codserie) form.codserie = codserie;
+    if (this.resolvedAlmacen) form.codalmacen = this.resolvedAlmacen;
+    if (Number(doc.globalDiscount) > 0) form.dtopor1 = Number(doc.globalDiscount);
+    if (Number(doc.earlyPayDiscount) > 0) form.dtopor2 = Number(doc.earlyPayDiscount);
+    if (doc.clientOrderRef) form.numero2 = doc.clientOrderRef;
+    if (observaciones) form.observaciones = observaciones;
+
+    const payCode =
+      paymentInfo?.method?.codpago ||
+      doc.customer?.codpago ||
+      this.client.cachedPaymentMethods?.[0]?.codpago;
+    if (payCode) form.codpago = payCode;
+
+    if (doc.type.id === 'invoice' || doc.type.id === 'simplified') {
+      const isPaid =
+        paymentInfo &&
+        paymentInfo.method?.type !== 'credit' &&
+        Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01;
+      form.pagada = isPaid ? 1 : 0;
+    }
+
+    const res = await this.request('POST', endpoint, { form });
+    const created = res?.doc || res || {};
+    const docId =
+      created.idfactura ??
+      created.idalbaran ??
+      created.idpedido ??
+      created.idpresupuesto ??
+      created.id ??
+      Date.now();
+    const docRef = created.codigo || `${doc.type.label.toUpperCase()} #${docId}`;
+
+    return {
+      id: docId,
+      ref: docRef,
+      model: `FacturaScripts ${endpoint}`,
+      record: { ...doc, id: docId, ref: docRef, totals, paymentInfo, lines: validLines },
+    };
+  }
+
+  async getRecentDocuments() {
+    const [facRes, albRes, pedRes, preRes] = await Promise.allSettled([
+      this.request('GET', 'facturaclientes', { query: { 'sort[idfactura]': 'DESC', limit: 20 } }),
+      this.request('GET', 'albaranclientes', { query: { 'sort[idalbaran]': 'DESC', limit: 15 } }),
+      this.request('GET', 'pedidoclientes', { query: { 'sort[idpedido]': 'DESC', limit: 10 } }),
+      this.request('GET', 'presupuestoclientes', { query: { 'sort[idpresupuesto]': 'DESC', limit: 10 } }),
+    ]);
+
+    const results = [];
+    const pushRows = (res, idField, typeLabel) => {
+      if (res.status !== 'fulfilled' || !Array.isArray(res.value)) return;
+      for (const row of res.value) {
+        results.push({
+          id: row[idField] ?? row.codigo,
+          ref: row.codigo || `${typeLabel} #${row[idField]}`,
+          typeLabel,
+          date: normalizeFsDate(row.fecha),
+          customer: { name: row.nombrecliente || row.codcliente || '' },
+          totals: { grandTotal: Number(row.total || 0) },
+          state: toBool(row.pagada) ? 'pagada' : toBool(row.editable) ? 'abierto' : 'cerrado',
+        });
+      }
+    };
+
+    pushRows(facRes, 'idfactura', 'Factura');
+    pushRows(albRes, 'idalbaran', 'Albarán');
+    pushRows(pedRes, 'idpedido', 'Pedido');
+    pushRows(preRes, 'idpresupuesto', 'Presupuesto');
+
+    return results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }
+}
