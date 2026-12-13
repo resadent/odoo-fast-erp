@@ -52,6 +52,7 @@ export class OdooClient {
       fsCodAlmacen: '',
       fsCodSerie: '',
       fsCodSerieSimplified: '',
+      fsAutoEmitInvoice: true,
       simulationMode: false,
       useProxy: true,
       disableVerifactu: true, // Sin VeriFactu hasta 2028
@@ -113,6 +114,13 @@ export class OdooClient {
       throw new Error('La exportación de PDF oficial solo está disponible en modo FacturaScripts.');
     }
     return this.fs.exportDocumentPdf(typeId, docId, formatId);
+  }
+
+  async emitFacturaScriptsInvoice(idfactura) {
+    if (!this.isFacturaScripts() || this.isSimulation()) {
+      throw new Error('Solo se pueden emitir facturas reales en modo FacturaScripts Live.');
+    }
+    return this.fs.emitFacturaCliente(idfactura);
   }
 
   isTauri() {

@@ -1648,6 +1648,8 @@ export class ModalManager {
   openPrintModal(savedResult, isTpv) {
     const canUseFsPdf = this.odoo.isFacturaScripts() && !savedResult.simulated && savedResult.id != null;
     const typeId = savedResult.record?.type?.id || savedResult.record?.typeId || 'invoice';
+    const isDraftFsInvoice =
+      canUseFsPdf && (typeId === 'invoice' || typeId === 'simplified') && Boolean(savedResult.editable);
     const fsFormats = canUseFsPdf ? this.odoo.getFacturaScriptsDocFormats(typeId) : [];
     const defaultFormatId = (() => {
       if (typeId === 'simplified') {
@@ -1681,6 +1683,14 @@ export class ModalManager {
               : `<div style="margin-bottom:10px;padding:8px;background:#dcfce7;border:1px solid #16a34a;border-radius:4px;color:#14532d;font-weight:700">
                   ✔ Grabado correctamente en ${escHtml(savedResult.model)} (${escHtml(savedResult.ref)})
                 </div>`
+          }
+          ${
+            isDraftFsInvoice
+              ? `<div id="prn-draft-banner" style="margin-bottom:10px;padding:8px;background:#fffbeb;border:1px solid #f59e0b;border-radius:4px;color:#92400e;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span>Estado actual: <strong>Boceto</strong></span>
+                  <button type="button" class="btn" id="btn-prn-emit" style="padding:4px 8px;font-size:11.5px">Emitir factura (F5)</button>
+                </div>`
+              : ''
           }
           <div class="form-grid">
             <div class="form-field full">
@@ -1729,6 +1739,11 @@ export class ModalManager {
           </div>
         `,
         onKeyDown: (e) => {
+          if (e.key === 'F5' && isDraftFsInvoice && savedResult.editable) {
+            e.preventDefault();
+            emitNow();
+            return true;
+          }
           if (e.key === 'Enter') {
             e.preventDefault();
             submit();
@@ -1764,6 +1779,37 @@ export class ModalManager {
           fsFormatId: fsFmtEl ? fsFmtEl.value || null : null,
         });
       };
+
+      const emitBtn = modal.backdrop.querySelector('#btn-prn-emit');
+      const draftBanner = modal.backdrop.querySelector('#prn-draft-banner');
+      const emitNow = async () => {
+        if (!emitBtn || !savedResult.editable) return;
+        emitBtn.disabled = true;
+        emitBtn.textContent = 'Emitiendo...';
+        try {
+          const res = await this.odoo.emitFacturaScriptsInvoice(savedResult.id);
+          savedResult.editable = false;
+          savedResult.stateName = res.stateName || 'Emitida';
+          if (savedResult.record) {
+            savedResult.record.editable = false;
+            savedResult.record.stateName = savedResult.stateName;
+          }
+          if (draftBanner) {
+            draftBanner.style.background = '#dcfce7';
+            draftBanner.style.borderColor = '#16a34a';
+            draftBanner.style.color = '#14532d';
+            draftBanner.innerHTML = `<span>✔ Factura cambiada a <strong>${escHtml(savedResult.stateName)}</strong> (ya no es boceto).</span>`;
+          }
+        } catch (err) {
+          emitBtn.disabled = false;
+          emitBtn.textContent = 'Reintentar (F5)';
+          if (draftBanner) {
+            const errSpan = draftBanner.querySelector('span');
+            if (errSpan) errSpan.textContent = `✘ Error: ${err.message}`;
+          }
+        }
+      };
+      if (emitBtn) emitBtn.addEventListener('click', emitNow);
 
       modal.backdrop.querySelector('#btn-prn-ok').addEventListener('click', submit);
       modal.backdrop.querySelector('#btn-prn-skip').addEventListener('click', () => done({ print: false }));
@@ -1848,14 +1894,35 @@ export class ModalManager {
         resolve(val);
       };
 
-      const buildRowHtml = (d, i, selIdx) => `
+      const canEmitSelected = (d) =>
+        this.odoo.isFacturaScripts() &&
+        !this.odoo.isSimulation() &&
+        Boolean(d) &&
+        !d.simulated &&
+        (d.typeId === 'invoice' || d.typeId === 'simplified') &&
+        Boolean(d.editable);
+
+      const buildRowHtml = (d, i, selIdx) => {
+        const stateText = d.state || (d.simulated ? 'Simulación' : '—');
+        const stateColor = d.editable ? '#b45309' : '#15803d';
+        return `
         <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
           <td><strong>${escHtml(d.ref)}</strong></td>
           <td>${escHtml(d.typeLabel)}</td>
           <td>${escHtml(d.date)}</td>
           <td title="${escHtml(d.customer?.name || '—')}">${escHtml(d.customer?.name || '—')}</td>
+          <td style="font-weight:700;color:${stateColor}">${escHtml(stateText)}</td>
           <td class="num"><strong>${formatMoney(d.totals?.grandTotal || 0)} €</strong></td>
         </tr>`;
+      };
+
+      const updateEmitControls = () => {
+        const btn = modal.backdrop.querySelector('#btn-sdocs-emit');
+        if (!btn) return;
+        const allowed = canEmitSelected(docs[selectedIdx]);
+        btn.classList.toggle('hidden', !allowed);
+        btn.disabled = !allowed;
+      };
 
       const moveSelection = (nextIdx) => {
         if (docs.length === 0) return;
@@ -1864,6 +1931,7 @@ export class ModalManager {
         const prevIdx = selectedIdx;
         selectedIdx = clamped;
         vtable.setSelected(prevIdx, selectedIdx);
+        updateEmitControls();
       };
 
       const modal = this.createModal({
@@ -1875,29 +1943,38 @@ export class ModalManager {
             <table class="lookup-table virtual">
               <thead>
                 <tr>
-                  <th style="width:140px">NÚMERO</th>
-                  <th style="width:110px">TIPO</th>
+                  <th style="width:130px">NÚMERO</th>
+                  <th style="width:100px">TIPO</th>
                   <th style="width:95px">FECHA</th>
                   <th>CLIENTE</th>
-                  <th class="num" style="width:115px">TOTAL €</th>
+                  <th style="width:105px">ESTADO</th>
+                  <th class="num" style="width:110px">TOTAL €</th>
                 </tr>
               </thead>
               <tbody id="sdocs-tbody"></tbody>
             </table>
           </div>
+          <div id="sdocs-status" style="margin-top:8px;font-size:12px;font-weight:700;min-height:16px"></div>
         `,
         footerHtml: `
           <div class="modal-hints">
             <span><kbd>↑</kbd><kbd>↓</kbd> Seleccionar</span>
+            ${this.odoo.isFacturaScripts() && !this.odoo.isSimulation() ? '<span><kbd>F5</kbd> Emitir Boceto</span>' : ''}
             <span><kbd>Intro</kbd> Reimprimir</span>
             <span><kbd>Esc</kbd> Cerrar</span>
           </div>
           <div>
+            <button type="button" class="btn hidden" id="btn-sdocs-emit">Emitir factura (F5)</button>
             ${docs.length > 0 ? '<button type="button" class="btn btn-primary" id="btn-sdocs-print">Reimprimir (Intro)</button>' : ''}
             <button type="button" class="btn" id="btn-sdocs-close">Cerrar (Esc)</button>
           </div>
         `,
         onKeyDown: (e) => {
+          if (e.key === 'F5' && canEmitSelected(docs[selectedIdx])) {
+            e.preventDefault();
+            emitSelected();
+            return true;
+          }
           if (e.key === 'ArrowDown' && docs.length > 0) {
             e.preventDefault();
             moveSelection(selectedIdx + 1);
@@ -1934,17 +2011,43 @@ export class ModalManager {
         },
       });
 
+      const statusEl = modal.backdrop.querySelector('#sdocs-status');
+      const emitBtn = modal.backdrop.querySelector('#btn-sdocs-emit');
+      const emitSelected = async () => {
+        const d = docs[selectedIdx];
+        if (!canEmitSelected(d) || !emitBtn) return;
+        emitBtn.disabled = true;
+        statusEl.style.color = '#0284c7';
+        statusEl.textContent = `Emitiendo factura ${d.ref} en FacturaScripts...`;
+        try {
+          const res = await this.odoo.emitFacturaScriptsInvoice(d.id);
+          d.editable = false;
+          d.idestado = res.idestado;
+          d.state = res.stateName || 'Emitida';
+          vtable.setData(docs, selectedIdx);
+          updateEmitControls();
+          statusEl.style.color = '#15803d';
+          statusEl.textContent = `✔ Factura ${d.ref} marcada como ${d.state}. Pulsa Intro para imprimir el PDF oficial.`;
+        } catch (err) {
+          emitBtn.disabled = false;
+          statusEl.style.color = '#dc2626';
+          statusEl.textContent = `✘ Error al emitir ${d.ref}: ${err.message}`;
+        }
+      };
+
       const tbody = modal.backdrop.querySelector('#sdocs-tbody');
       const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
       vtable = createVirtualTable({
         tableWrap,
         tbody,
-        colCount: 5,
+        colCount: 6,
         rowHeight: 27,
         overscan: 8,
         buildRowHtml,
       });
       vtable.setData(docs, selectedIdx, 'Todavía no hay documentos guardados en esta sesión.');
+      updateEmitControls();
+      if (emitBtn) emitBtn.addEventListener('click', emitSelected);
       tbody.addEventListener('click', (e) => {
         const tr = e.target.closest('tr[data-idx]');
         if (!tr) return;
@@ -2134,6 +2237,12 @@ export class ModalManager {
                 Mostrar indicador visual de teclas
               </label>
             </div>
+            <div class="form-field full cfg-fs-only">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="cfg-fs-auto-emit" ${cfg.fsAutoEmitInvoice !== false ? 'checked' : ''} />
+                Emitir facturas automáticamente al guardar (estado «Emitida» en vez de «Boceto»)
+              </label>
+            </div>
             <div class="form-field full cfg-live-only" style="background:#fffbeb;border:1px solid #fcd34d;padding:7px 9px;border-radius:4px">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#92400e;font-weight:700">
                 <input type="checkbox" id="cfg-simulation" ${cfg.simulationMode ? 'checked' : ''} />
@@ -2203,6 +2312,7 @@ export class ModalManager {
         fsCodAlmacen: modal.backdrop.querySelector('#cfg-fs-almacen').value.trim(),
         fsCodSerie: modal.backdrop.querySelector('#cfg-fs-serie').value.trim(),
         fsCodSerieSimplified: modal.backdrop.querySelector('#cfg-fs-serie-fs').value.trim(),
+        fsAutoEmitInvoice: modal.backdrop.querySelector('#cfg-fs-auto-emit').checked,
         simulationMode: modal.backdrop.querySelector('#cfg-simulation').checked,
         useProxy: modal.backdrop.querySelector('#cfg-proxy').checked,
         showKeystrokeHud: modal.backdrop.querySelector('#cfg-hud').checked,

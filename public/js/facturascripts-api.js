@@ -32,6 +32,9 @@ export class FacturaScriptsAdapter {
   resetCaches() {
     this.cachedTarifas = [];
     this.cachedDocFormats = [];
+    this.docStatesById = new Map();
+    this.invoiceEmitStateId = null;
+    this.invoiceDraftStateId = null;
     this.taxByCode = new Map();
     this.codeByRate = new Map();
     this.familyByCode = new Map();
@@ -232,6 +235,7 @@ export class FacturaScriptsAdapter {
       this.loadSeries(),
       this.loadFamilias(),
       this.loadDocFormats(),
+      this.loadDocStates(),
     ]);
 
     this.client.preloadCatalogs();
@@ -359,6 +363,56 @@ export class FacturaScriptsAdapter {
     } catch {
       this.cachedDocFormats = [];
     }
+  }
+
+  async loadDocStates() {
+    try {
+      const list = await this.request('GET', 'estadodocumentos', { query: { limit: 100 } });
+      this.docStatesById.clear();
+      const invoiceStates = [];
+      for (const s of Array.isArray(list) ? list : []) {
+        if (s?.idestado === undefined || s?.idestado === null) continue;
+        this.docStatesById.set(Number(s.idestado), s);
+        if (s.tipodoc === 'FacturaCliente' && (s.activo === undefined || toBool(s.activo))) {
+          invoiceStates.push(s);
+        }
+      }
+      const emitState =
+        invoiceStates.find((s) => !toBool(s.editable) && /emit/i.test(s.nombre || '')) ||
+        invoiceStates.find((s) => !toBool(s.editable));
+      const draftState =
+        invoiceStates.find((s) => toBool(s.editable) && toBool(s.predeterminado)) ||
+        invoiceStates.find((s) => toBool(s.editable));
+      this.invoiceEmitStateId = emitState ? Number(emitState.idestado) : null;
+      this.invoiceDraftStateId = draftState ? Number(draftState.idestado) : null;
+    } catch {
+      this.docStatesById.clear();
+      this.invoiceEmitStateId = null;
+      this.invoiceDraftStateId = null;
+    }
+  }
+
+  async emitFacturaCliente(idfactura) {
+    if (!this.invoiceEmitStateId) {
+      await this.loadDocStates();
+    }
+    const emitId = this.invoiceEmitStateId || 11;
+    const idStr = encodeURIComponent(String(idfactura));
+    try {
+      await this.request('PUT', `facturaclientes/${idStr}`, {
+        form: { idestado: emitId },
+      });
+    } catch {
+      await this.request('PUT', `editarFacturaCliente/${idStr}`, {
+        form: { idestado: emitId },
+      });
+    }
+    return {
+      id: idfactura,
+      idestado: emitId,
+      editable: false,
+      stateName: this.docStatesById.get(emitId)?.nombre || 'Emitida',
+    };
   }
 
   getDocFormatsForType(typeId) {
@@ -996,12 +1050,17 @@ export class FacturaScriptsAdapter {
       this.client.cachedPaymentMethods?.[0]?.codpago;
     if (payCode) form.codpago = payCode;
 
-    if (doc.type.id === 'invoice' || doc.type.id === 'simplified') {
+    const isInvoice = doc.type.id === 'invoice' || doc.type.id === 'simplified';
+    const shouldAutoEmit = isInvoice && this.client.config.fsAutoEmitInvoice !== false;
+    if (isInvoice) {
       const isPaid =
         paymentInfo &&
         paymentInfo.method?.type !== 'credit' &&
         Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01;
       form.pagada = isPaid ? 1 : 0;
+      if (shouldAutoEmit && this.invoiceEmitStateId) {
+        form.idestado = this.invoiceEmitStateId;
+      }
     }
 
     const res = await this.request('POST', endpoint, { form });
@@ -1015,11 +1074,41 @@ export class FacturaScriptsAdapter {
       Date.now();
     const docRef = created.codigo || `${doc.type.label.toUpperCase()} #${docId}`;
 
+    let isEditable = created.editable !== undefined ? toBool(created.editable) : true;
+    if (
+      shouldAutoEmit &&
+      (isEditable || (this.invoiceEmitStateId && Number(created.idestado) !== this.invoiceEmitStateId))
+    ) {
+      try {
+        await this.emitFacturaCliente(docId);
+        isEditable = false;
+      } catch (emitErr) {
+        console.warn('Factura creada en FacturaScripts; aviso al cambiar a Emitida:', emitErr);
+      }
+    }
+
+    const stateName = isInvoice
+      ? isEditable
+        ? this.docStatesById.get(Number(created.idestado))?.nombre || 'Boceto'
+        : this.docStatesById.get(this.invoiceEmitStateId || 11)?.nombre || 'Emitida'
+      : this.docStatesById.get(Number(created.idestado))?.nombre || (isEditable ? 'Abierto' : 'Cerrado');
+
     return {
       id: docId,
       ref: docRef,
       model: `FacturaScripts ${endpoint}`,
-      record: { ...doc, id: docId, ref: docRef, totals, paymentInfo, lines: validLines },
+      editable: isEditable,
+      stateName,
+      record: {
+        ...doc,
+        id: docId,
+        ref: docRef,
+        editable: isEditable,
+        stateName,
+        totals,
+        paymentInfo,
+        lines: validLines,
+      },
     };
   }
 
@@ -1035,6 +1124,9 @@ export class FacturaScriptsAdapter {
     const pushRows = (res, idField, typeId, typeLabel) => {
       if (res.status !== 'fulfilled' || !Array.isArray(res.value)) return;
       for (const row of res.value) {
+        const stateInfo = row.idestado != null ? this.docStatesById.get(Number(row.idestado)) : null;
+        const editable = toBool(row.editable);
+        const stateName = stateInfo?.nombre || (editable ? 'Abierto' : 'Cerrado');
         results.push({
           id: row[idField] ?? row.codigo,
           ref: row.codigo || `${typeLabel} #${row[idField]}`,
@@ -1043,7 +1135,9 @@ export class FacturaScriptsAdapter {
           date: normalizeFsDate(row.fecha),
           customer: { name: row.nombrecliente || row.codcliente || '' },
           totals: { grandTotal: Number(row.total || 0) },
-          state: toBool(row.pagada) ? 'pagada' : toBool(row.editable) ? 'abierto' : 'cerrado',
+          idestado: row.idestado ?? null,
+          editable,
+          state: stateName,
         });
       }
     };
