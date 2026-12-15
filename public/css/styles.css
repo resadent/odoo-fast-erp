@@ -689,7 +689,7 @@ kbd {
 /* BARRA DE TECLAS DE FUNCIÓN */
 .hotkey-bar {
   display: grid;
-  grid-template-columns: repeat(10, 1fr);
+  grid-template-columns: repeat(11, 1fr);
   gap: 5px;
   padding: 6px 10px;
   background: #e2e8f0;
@@ -1344,4 +1344,258 @@ kbd {
     text-align: left;
   }
   .print-table th.num, .print-table td.num { text-align: right; }
+}
+
+/* MODAL COPIAR LÍNEAS DE DOCUMENTO (Ctrl+I — Filtro estilo ERP clásico) */
+.copy-filter-banner {
+  background: var(--navy-900);
+  color: var(--white);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 7px 12px;
+  margin: -12px -12px 12px -12px;
+  border-bottom: 1px solid var(--navy-700);
+}
+
+.copy-filter-years {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+
+.copy-year-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.copy-year-row label {
+  width: 115px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--slate-900);
+}
+
+.copy-lookup-box {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #94a3b8;
+  border-radius: 2px;
+  background: var(--white);
+  overflow: hidden;
+}
+
+.copy-lookup-box input {
+  border: none;
+  outline: none;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: transparent;
+}
+
+.copy-lookup-box input:focus {
+  background: var(--amber-200);
+}
+
+.copy-lookup-box.year input {
+  width: 64px;
+  text-align: right;
+}
+
+.copy-lookup-box.cond input {
+  width: 130px;
+}
+
+.copy-lookup-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-left: 1px solid #cbd5e1;
+  background: #f8fafc;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.copy-lookup-btn:hover {
+  background: var(--blue-100);
+}
+
+.copy-year-desc {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--slate-900);
+  margin-left: 4px;
+}
+
+.copy-filter-columns {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.copy-filter-fieldset {
+  border: 1px solid var(--slate-300);
+  border-radius: 3px;
+  padding: 10px 12px 12px 12px;
+  background: #fbfcfd;
+}
+
+.copy-filter-fieldset legend {
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 800;
+  font-style: italic;
+  color: var(--slate-900);
+  letter-spacing: 0.3px;
+}
+
+.copy-filter-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.copy-check-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--slate-900);
+  cursor: pointer;
+  user-select: none;
+}
+
+.copy-check-item input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue-600);
+  cursor: pointer;
+}
+
+.copy-check-item.spaced-top {
+  margin-top: 16px;
+}
+
+.copy-filter-conds {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.copy-cond-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.copy-cond-row label {
+  width: 68px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--slate-900);
+}
+
+.copy-plain-input,
+.copy-date-input {
+  width: 155px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid #94a3b8;
+  border-radius: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--white);
+  outline: none;
+}
+
+.copy-plain-input:focus,
+.copy-date-input:focus {
+  background: var(--amber-200);
+  border-color: var(--blue-600);
+}
+
+.copy-cust-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--blue-600);
+  margin-left: 76px;
+  min-height: 16px;
+}
+
+.copy-filter-error {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--red-600);
+  min-height: 16px;
+}
+
+.copy-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-classic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 126px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid #94a3b8;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+  color: var(--slate-900);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+}
+
+.btn-classic:hover {
+  border-color: var(--blue-600);
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%);
+}
+
+.btn-classic .ico-ok {
+  color: #16a34a;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.btn-classic .ico-cancel {
+  color: #dc2626;
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.copy-results-lines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  background: var(--slate-100);
+  border: 1px solid var(--slate-300);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.copy-results-lines-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

@@ -101,7 +101,8 @@ export class KeyboardManager {
       e.key === 'F7' ||
       e.key === 'F8' ||
       e.key === 'F10' ||
-      (e.ctrlKey && (e.key === 'F5' || e.key.toLowerCase() === 'h' || e.key.toLowerCase() === 'n'))
+      (e.ctrlKey &&
+        (e.key === 'F5' || e.key.toLowerCase() === 'h' || e.key.toLowerCase() === 'i' || e.key.toLowerCase() === 'n'))
     ) {
       e.preventDefault();
     }

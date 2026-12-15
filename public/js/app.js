@@ -637,6 +637,127 @@ async function openClientArticleHistoryFlow() {
   focusCurrentCell();
 }
 
+// COPIAR LÍNEAS DE DOCUMENTOS EXISTENTES (Ctrl + I)
+async function copyDocumentLinesFlow() {
+  const prefillCustomer =
+    doc.customer && (!doc.type.isTpv || doc.customer.code !== odoo.config.defaultCustomerCode)
+      ? doc.customer
+      : null;
+
+  let currentFilters = {
+    yearFrom: String(odoo.companyInfo?.fiscalYear || new Date().getFullYear()),
+    yearTo: String(odoo.companyInfo?.fiscalYear || new Date().getFullYear()),
+    docTypes: ['delivery_unbilled'],
+    serie: '',
+    number: '',
+    date: '',
+    customerCode: prefillCustomer?.code || '',
+    customerName: prefillCustomer?.name || '',
+    customerId: prefillCustomer?.id ?? null,
+  };
+
+  while (true) {
+    const filterResult = await modals.openCopyLinesFilterModal(currentFilters);
+    if (!filterResult) {
+      focusCurrentCell();
+      return;
+    }
+    currentFilters = filterResult;
+
+    let docs = [];
+    try {
+      showToast('Buscando documentos de venta...', 'info');
+      docs = await odoo.searchDocumentsForCopy(currentFilters);
+    } catch (err) {
+      showToast(`Error buscando documentos: ${err?.message || String(err)}`, 'error');
+      continue;
+    }
+
+    const pickResult = await modals.openCopyLinesResultsModal(docs);
+    if (!pickResult) {
+      focusCurrentCell();
+      return;
+    }
+    if (pickResult.action === 'back') {
+      continue;
+    }
+
+    // Si el documento actual no tiene cliente y el origen sí, asignarlo automáticamente
+    if (!doc.customer && pickResult.doc?.customer) {
+      try {
+        const customers = await odoo.getCustomers();
+        const srcCust = pickResult.doc.customer;
+        const match = customers.find(
+          (c) =>
+            (srcCust.id != null && String(c.id) === String(srcCust.id)) ||
+            (srcCust.code && String(c.code || '').toLowerCase() === String(srcCust.code).toLowerCase())
+        );
+        if (match) applyCustomerToDoc(match);
+      } catch {}
+    }
+
+    let productsById = null;
+    let productsByCode = null;
+    if (!pickResult.keepOriginPrices) {
+      try {
+        const products = await odoo.getProducts();
+        productsById = new Map(products.map((p) => [String(p.id), p]));
+        productsByCode = new Map(products.map((p) => [String(p.code || '').toLowerCase(), p]));
+      } catch {}
+    }
+
+    const existingValidLines = doc.lines.filter((l) => l.productId || l.code || l.description);
+    const copiedLines = pickResult.lines.map((src) => {
+      const line = createEmptyLine();
+      line.productId = src.productId ?? null;
+      line.code = src.code || '';
+      line.description = src.description || '';
+      line.qty = Number(src.qty ?? 1) || 1;
+      line.taxRate = Number(src.taxRate ?? 21);
+      line.codimpuesto = src.codimpuesto || null;
+      line.cost = Number(src.cost ?? 0);
+      line.originalCost = Number(src.cost ?? 0);
+      line.costModified = false;
+      line.stock = src.stock ?? null;
+
+      if (!pickResult.keepOriginPrices && (productsById || productsByCode)) {
+        const prod =
+          (line.productId != null && productsById?.get(String(line.productId))) ||
+          (line.code && productsByCode?.get(line.code.toLowerCase())) ||
+          null;
+        if (prod) {
+          const matchedTariff = getTariffForCustomer(prod, doc.customer);
+          line.price = matchedTariff ? matchedTariff.price : Number(prod.price ?? src.price ?? 0);
+          line.discount = matchedTariff?.lineDiscount || 0;
+        } else {
+          line.price = Number(src.price ?? 0);
+          line.discount = Number(src.discount ?? 0);
+        }
+      } else {
+        line.price = Number(src.price ?? 0);
+        line.discount = Number(src.discount ?? 0);
+      }
+
+      recalcLine(line);
+      return line;
+    });
+
+    doc.lines = [...existingValidLines, ...copiedLines, createEmptyLine()];
+    doc.activeLineIndex = doc.lines.length - 1;
+    doc.activeField = 'code';
+
+    renderLines();
+    renderTotalsAndCostBar();
+    updateActiveProductBanner();
+    focusCell(doc.activeLineIndex, 'code');
+    showToast(
+      `Copiadas ${copiedLines.length} ${copiedLines.length === 1 ? 'línea' : 'líneas'} desde ${pickResult.doc.ref}.`,
+      'success'
+    );
+    return;
+  }
+}
+
 // ACTIVAR / DESACTIVAR MODO COSTE EN TIEMPO REAL (Ctrl + F5)
 function toggleCostMode() {
   doc.costModeEnabled = !doc.costModeEnabled;
@@ -1085,6 +1206,10 @@ keyboard.setGlobalHandler(async (e) => {
     await openClientArticleHistoryFlow();
     return;
   }
+  if (e.ctrlKey && e.key.toLowerCase() === 'i') {
+    await copyDocumentLinesFlow();
+    return;
+  }
   if (e.ctrlKey && e.key.toLowerCase() === 'n') {
     await initNewDocument(doc.type, true);
     return;
@@ -1167,6 +1292,8 @@ document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
     toggleCostMode();
   } else if (action === 'client-product-history') {
     await openClientArticleHistoryFlow();
+  } else if (action === 'copy-doc-lines') {
+    await copyDocumentLinesFlow();
   } else if (action === 'global-discount') {
     const val = await modals.openQuickInputModal({
       title: 'Descuento Comercial Global (%) — F7',

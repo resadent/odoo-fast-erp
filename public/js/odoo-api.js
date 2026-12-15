@@ -6,6 +6,7 @@ import {
   DEMO_PURCHASE_HISTORY,
   DEMO_PAYMENT_METHODS,
   DEMO_COMPANY,
+  DEMO_DOCUMENTS,
   DOC_TYPES,
 } from './demo-data.js';
 import { FacturaScriptsAdapter } from './facturascripts-api.js';
@@ -1419,6 +1420,388 @@ export class OdooClient {
     } catch {}
     const liveResults = results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     return simDocs.length > 0 ? [...simDocs, ...liveResults] : liveResults;
+  }
+
+  _normalizeFiscalYear(val) {
+    const clean = String(val ?? '').trim();
+    if (!clean) return '';
+    if (/^\d{4}$/.test(clean)) return clean;
+    if (/^\d{2}$/.test(clean)) return `20${clean}`;
+    return clean;
+  }
+
+  _splitRefSerieNumber(ref, fallbackSerie = '', fallbackNumber = '') {
+    const raw = String(ref || '').trim();
+    if (!raw) return { serie: fallbackSerie, number: fallbackNumber };
+    const lastSlash = raw.lastIndexOf('/');
+    if (lastSlash > 0) {
+      return {
+        serie: fallbackSerie || raw.slice(0, lastSlash),
+        number: fallbackNumber || raw.slice(lastSlash + 1),
+      };
+    }
+    return { serie: fallbackSerie || raw, number: fallbackNumber || raw };
+  }
+
+  _normalizeLocalSavedDoc(d, fallbackIdx = 0) {
+    const typeMap = {
+      delivery: 'delivery_unbilled',
+      invoice: 'invoice',
+      simplified: 'simplified',
+      order: 'order',
+      proforma: 'proforma',
+      quotation: 'quotation',
+    };
+    const labelMap = {
+      delivery_unbilled: 'Albarán no facturado',
+      delivery_billed: 'Albarán facturado',
+      invoice: 'Factura',
+      order: 'Pedido',
+      proforma: 'Proforma',
+      quotation: 'Presupuesto',
+      simplified: 'Factura simplificada',
+    };
+    const typeId = typeMap[d.typeId] || d.typeId || 'invoice';
+    const { serie, number } = this._splitRefSerieNumber(d.ref, d.serie, d.number);
+    const date = d.date || '';
+    return {
+      id: d.id ?? `local-${fallbackIdx}`,
+      ref: d.ref || '',
+      serie,
+      number,
+      typeId,
+      typeLabel: labelMap[typeId] || d.typeLabel || typeId,
+      date,
+      fiscalYear: d.fiscalYear || date.slice(0, 4),
+      customer: d.customer ? { id: d.customer.id, code: d.customer.code, name: d.customer.name } : null,
+      state: d.simulated ? 'Simulación' : d.state || 'Guardado',
+      totals: d.totals || { grandTotal: 0 },
+      lines: Array.isArray(d.lines) ? d.lines : [],
+      sourceModel: 'local',
+    };
+  }
+
+  _matchesCopyFilters(docItem, filters = {}) {
+    const types = Array.isArray(filters.docTypes) ? filters.docTypes : [];
+    if (types.length > 0 && !types.includes(docItem.typeId)) return false;
+
+    const yFrom = this._normalizeFiscalYear(filters.yearFrom);
+    const yTo = this._normalizeFiscalYear(filters.yearTo);
+    const docYear = String(docItem.fiscalYear || (docItem.date || '').slice(0, 4) || '');
+    if (yFrom && docYear && docYear < yFrom) return false;
+    if (yTo && docYear && docYear > yTo) return false;
+
+    const serieFilter = String(filters.serie || '').trim().toLowerCase();
+    if (serieFilter) {
+      const docSerie = String(docItem.serie || '').toLowerCase();
+      const docRef = String(docItem.ref || '').toLowerCase();
+      if (!docSerie.includes(serieFilter) && !docRef.includes(serieFilter)) return false;
+    }
+
+    const numFilter = String(filters.number || '').trim().toLowerCase();
+    if (numFilter) {
+      const docNum = String(docItem.number || '').toLowerCase();
+      const docRef = String(docItem.ref || '').toLowerCase();
+      if (!docNum.includes(numFilter) && !docRef.includes(numFilter)) return false;
+    }
+
+    const dateFilter = String(filters.date || '').trim();
+    if (dateFilter && String(docItem.date || '') !== dateFilter) return false;
+
+    const custCodeFilter = String(filters.customerCode || '').trim().toLowerCase();
+    if (filters.customerId != null && String(filters.customerId) !== '') {
+      const idMatch = docItem.customer?.id != null && String(docItem.customer.id) === String(filters.customerId);
+      const codeMatch =
+        custCodeFilter && String(docItem.customer?.code || '').toLowerCase() === custCodeFilter;
+      if (!idMatch && !codeMatch) return false;
+    } else if (custCodeFilter) {
+      const code = String(docItem.customer?.code || '').toLowerCase();
+      const name = String(docItem.customer?.name || '').toLowerCase();
+      if (!code.includes(custCodeFilter) && !name.includes(custCodeFilter)) return false;
+    }
+
+    return true;
+  }
+
+  async searchDocumentsForCopy(filters = {}) {
+    const types = Array.isArray(filters.docTypes) ? filters.docTypes : [];
+    if (types.length === 0) return [];
+
+    if (this.isDemo()) {
+      const saved = this.getDemoSavedDocuments().map((d, i) => this._normalizeLocalSavedDoc(d, i));
+      const all = [...saved, ...DEMO_DOCUMENTS.map((d) => ({ ...d, sourceModel: 'local' }))];
+      return all
+        .filter((d) => this._matchesCopyFilters(d, filters))
+        .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+
+    const simDocs = this.isSimulation()
+      ? this.getSimulatedSavedDocuments().map((d, i) => this._normalizeLocalSavedDoc(d, i))
+      : [];
+
+    if (this.isFacturaScripts()) {
+      const liveDocs = await this.fs.searchDocumentsForCopy(filters);
+      const filteredSim = simDocs.filter((d) => this._matchesCopyFilters(d, filters));
+      return [...filteredSim, ...liveDocs].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+
+    // Modo Odoo Live
+    const results = [];
+    const yFrom = this._normalizeFiscalYear(filters.yearFrom);
+    const yTo = this._normalizeFiscalYear(filters.yearTo);
+    const dateFilter = String(filters.date || '').trim();
+
+    let resolvedPartnerId = filters.customerId != null && String(filters.customerId) !== '' ? Number(filters.customerId) : null;
+    if (!resolvedPartnerId && filters.customerCode) {
+      const custs = this.cachedCustomers || (await this.getCustomers().catch(() => []));
+      const q = String(filters.customerCode).trim().toLowerCase();
+      const exact = custs.find((c) => String(c.code || '').toLowerCase() === q);
+      if (exact) resolvedPartnerId = Number(exact.id);
+    }
+
+    const wantInvoices = types.includes('invoice') || types.includes('simplified');
+    if (wantInvoices) {
+      try {
+        const domain = [['move_type', '=', 'out_invoice']];
+        if (dateFilter) domain.push(['invoice_date', '=', dateFilter]);
+        else {
+          if (/^\d{4}$/.test(yFrom)) domain.push(['invoice_date', '>=', `${yFrom}-01-01`]);
+          if (/^\d{4}$/.test(yTo)) domain.push(['invoice_date', '<=', `${yTo}-12-31`]);
+        }
+        if (resolvedPartnerId) domain.push(['partner_id', '=', resolvedPartnerId]);
+
+        const fields = await this.getAvailableFields('account.move', [
+          'id',
+          'name',
+          'ref',
+          'invoice_date',
+          'partner_id',
+          'amount_total',
+          'state',
+          'l10n_es_is_simplified',
+        ]);
+        const moves = await this.executeKw('account.move', 'search_read', [domain], {
+          fields,
+          order: 'invoice_date desc, id desc',
+          limit: 80,
+        });
+        const partnerById = new Map((this.cachedCustomers || []).map((c) => [c.id, c]));
+        for (const m of moves || []) {
+          const isSimp = Boolean(m.l10n_es_is_simplified) || /simpl|tpv/i.test(`${m.name || ''} ${m.ref || ''}`);
+          const typeId = isSimp ? 'simplified' : 'invoice';
+          if (!types.includes(typeId)) continue;
+          const pId = Array.isArray(m.partner_id) ? m.partner_id[0] : null;
+          const pName = Array.isArray(m.partner_id) ? m.partner_id[1] : '';
+          const cachedC = pId ? partnerById.get(pId) : null;
+          const { serie, number } = this._splitRefSerieNumber(m.name);
+          results.push({
+            id: `move-${m.id}`,
+            sourceId: m.id,
+            sourceModel: 'account.move',
+            ref: m.name || `INV/${m.id}`,
+            serie,
+            number,
+            typeId,
+            typeLabel: isSimp ? 'Factura simplificada' : 'Factura',
+            date: m.invoice_date || '',
+            fiscalYear: (m.invoice_date || '').slice(0, 4),
+            customer: { id: pId, code: cachedC?.code || (pId ? String(pId).padStart(6, '0') : ''), name: pName },
+            state: m.state === 'posted' ? 'Publicada' : m.state || 'Borrador',
+            totals: { grandTotal: Number(m.amount_total || 0) },
+          });
+        }
+      } catch {}
+    }
+
+    const saleOrderTypes = ['delivery_unbilled', 'delivery_billed', 'order', 'proforma', 'quotation'];
+    if (saleOrderTypes.some((t) => types.includes(t))) {
+      try {
+        const domain = [];
+        if (dateFilter) {
+          domain.push(['date_order', '>=', `${dateFilter} 00:00:00`]);
+          domain.push(['date_order', '<=', `${dateFilter} 23:59:59`]);
+        } else {
+          if (/^\d{4}$/.test(yFrom)) domain.push(['date_order', '>=', `${yFrom}-01-01 00:00:00`]);
+          if (/^\d{4}$/.test(yTo)) domain.push(['date_order', '<=', `${yTo}-12-31 23:59:59`]);
+        }
+        if (resolvedPartnerId) domain.push(['partner_id', '=', resolvedPartnerId]);
+
+        const fields = await this.getAvailableFields('sale.order', [
+          'id',
+          'name',
+          'date_order',
+          'partner_id',
+          'amount_total',
+          'state',
+          'invoice_status',
+          'client_order_ref',
+        ]);
+        const orders = await this.executeKw('sale.order', 'search_read', [domain], {
+          fields,
+          order: 'date_order desc, id desc',
+          limit: 100,
+        });
+        const partnerById = new Map((this.cachedCustomers || []).map((c) => [c.id, c]));
+        for (const o of orders || []) {
+          let matchedType = null;
+          let matchedLabel = '';
+          const isProforma = /proforma/i.test(o.client_order_ref || '');
+          if (types.includes('delivery_unbilled') && (o.state === 'sale' || o.state === 'done') && o.invoice_status === 'to invoice') {
+            matchedType = 'delivery_unbilled';
+            matchedLabel = 'Albarán no facturado';
+          } else if (types.includes('delivery_billed') && (o.state === 'sale' || o.state === 'done') && o.invoice_status === 'invoiced') {
+            matchedType = 'delivery_billed';
+            matchedLabel = 'Albarán facturado';
+          } else if (types.includes('order') && (o.state === 'sale' || o.state === 'done')) {
+            matchedType = 'order';
+            matchedLabel = 'Pedido';
+          } else if (types.includes('proforma') && isProforma) {
+            matchedType = 'proforma';
+            matchedLabel = 'Proforma';
+          } else if (types.includes('quotation') && (o.state === 'draft' || o.state === 'sent')) {
+            matchedType = 'quotation';
+            matchedLabel = 'Presupuesto';
+          }
+          if (!matchedType) continue;
+
+          const pId = Array.isArray(o.partner_id) ? o.partner_id[0] : null;
+          const pName = Array.isArray(o.partner_id) ? o.partner_id[1] : '';
+          const cachedC = pId ? partnerById.get(pId) : null;
+          const date = (o.date_order || '').slice(0, 10);
+          const { serie, number } = this._splitRefSerieNumber(o.name);
+          results.push({
+            id: `so-${o.id}`,
+            sourceId: o.id,
+            sourceModel: 'sale.order',
+            ref: o.name || `SO/${o.id}`,
+            serie,
+            number,
+            typeId: matchedType,
+            typeLabel: matchedLabel,
+            date,
+            fiscalYear: date.slice(0, 4),
+            customer: { id: pId, code: cachedC?.code || (pId ? String(pId).padStart(6, '0') : ''), name: pName },
+            state: o.invoice_status === 'to invoice' ? 'Pendiente facturar' : o.invoice_status === 'invoiced' ? 'Facturado' : o.state || '',
+            totals: { grandTotal: Number(o.amount_total || 0) },
+          });
+        }
+      } catch {}
+    }
+
+    const filteredSim = simDocs.filter((d) => this._matchesCopyFilters(d, filters));
+    const filteredLive = results.filter((d) => this._matchesCopyFilters(d, filters));
+    return [...filteredSim, ...filteredLive].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }
+
+  async getDocumentLinesForCopy(docSummary) {
+    if (!docSummary) return [];
+    if (Array.isArray(docSummary.lines)) {
+      const products = this.isDemo() ? DEMO_PRODUCTS : this.cachedProducts || [];
+      const byId = new Map(products.map((p) => [String(p.id), p]));
+      const byCode = new Map(products.map((p) => [String(p.code || '').toLowerCase(), p]));
+      return docSummary.lines.map((l) => {
+        const prod =
+          (l.productId != null && byId.get(String(l.productId))) ||
+          (l.code && byCode.get(String(l.code).toLowerCase())) ||
+          null;
+        const qty = Number(l.qty ?? 1) || 1;
+        const price = Number(l.price ?? 0);
+        const discount = Number(l.discount ?? 0);
+        const subtotal = Math.round(qty * price * (1 - discount / 100) * 100) / 100;
+        return {
+          productId: l.productId ?? prod?.id ?? null,
+          code: l.code || prod?.code || '',
+          description: l.description || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate: Number(l.taxRate ?? prod?.taxRate ?? 21),
+          codimpuesto: l.codimpuesto || prod?.codimpuesto || null,
+          cost: Number(l.cost ?? prod?.cost ?? 0),
+          stock: l.stock !== undefined && l.stock !== null ? l.stock : (prod?.stock ?? null),
+          subtotal,
+        };
+      });
+    }
+
+    if (this.isFacturaScripts()) {
+      return this.fs.getDocumentLinesForCopy(docSummary);
+    }
+
+    const products = this.cachedProducts || (await this.getProducts().catch(() => []));
+    const byId = new Map((products || []).map((p) => [Number(p.id), p]));
+
+    if (docSummary.sourceModel === 'account.move') {
+      let lines = [];
+      try {
+        lines = await this.executeKw(
+          'account.move.line',
+          'search_read',
+          [[['move_id', '=', docSummary.sourceId], ['display_type', '=', 'product']]],
+          { fields: ['id', 'product_id', 'name', 'quantity', 'price_unit', 'discount', 'price_subtotal', 'tax_ids'], order: 'sequence asc, id asc' }
+        );
+      } catch {
+        lines = await this.executeKw(
+          'account.move.line',
+          'search_read',
+          [[['move_id', '=', docSummary.sourceId], ['product_id', '!=', false]]],
+          { fields: ['id', 'product_id', 'name', 'quantity', 'price_unit', 'discount', 'price_subtotal', 'tax_ids'], order: 'id asc' }
+        );
+      }
+      return (lines || []).map((l) => {
+        const prodId = Array.isArray(l.product_id) ? l.product_id[0] : null;
+        const prod = prodId ? byId.get(prodId) : null;
+        const firstTaxId = Array.isArray(l.tax_ids) && l.tax_ids.length > 0 ? l.tax_ids[0] : null;
+        const taxRate = (firstTaxId && this.cachedTaxes.get(firstTaxId)) ?? prod?.taxRate ?? 21;
+        const qty = Number(l.quantity || 1);
+        const price = Number(l.price_unit || 0);
+        const discount = Number(l.discount || 0);
+        return {
+          productId: prodId,
+          code: prod?.code || (prodId ? String(prodId) : ''),
+          description: l.name || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate,
+          cost: Number(prod?.cost || 0),
+          stock: prod?.stock ?? null,
+          subtotal: Math.round(qty * price * (1 - discount / 100) * 100) / 100,
+        };
+      });
+    }
+
+    if (docSummary.sourceModel === 'sale.order') {
+      const lines = await this.executeKw(
+        'sale.order.line',
+        'search_read',
+        [[['order_id', '=', docSummary.sourceId], ['display_type', '=', false]]],
+        { fields: ['id', 'product_id', 'name', 'product_uom_qty', 'price_unit', 'discount', 'price_subtotal', 'tax_id'], order: 'sequence asc, id asc' }
+      );
+      return (lines || []).map((l) => {
+        const prodId = Array.isArray(l.product_id) ? l.product_id[0] : null;
+        const prod = prodId ? byId.get(prodId) : null;
+        const firstTaxId = Array.isArray(l.tax_id) && l.tax_id.length > 0 ? l.tax_id[0] : null;
+        const taxRate = (firstTaxId && this.cachedTaxes.get(firstTaxId)) ?? prod?.taxRate ?? 21;
+        const qty = Number(l.product_uom_qty || 1);
+        const price = Number(l.price_unit || 0);
+        const discount = Number(l.discount || 0);
+        return {
+          productId: prodId,
+          code: prod?.code || (prodId ? String(prodId) : ''),
+          description: l.name || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate,
+          cost: Number(prod?.cost || 0),
+          stock: prod?.stock ?? null,
+          subtotal: Math.round(qty * price * (1 - discount / 100) * 100) / 100,
+        };
+      });
+    }
+
+    return [];
   }
 }
 

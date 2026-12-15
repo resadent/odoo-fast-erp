@@ -2404,6 +2404,7 @@ export class ModalManager {
             <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → Cantidad → (Coste) → Precio → Dto → Nueva línea</td></tr>
             <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa/desactiva <strong>Coste en Tiempo Real</strong> (para modificar el coste y calcular beneficio neto al vuelo)</td></tr>
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
+            <tr><td><kbd>Ctrl+I</kbd></td><td><strong>Copiar líneas de documentos existentes</strong> (filtro por ejercicio, tipo, serie, número, fecha y cliente)</td></tr>
             <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
             <tr><td><kbd>F11</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
             <tr><td><kbd>F2</kbd></td><td>Buscar y reimprimir documentos recientes</td></tr>
@@ -2478,6 +2479,661 @@ export class ModalManager {
       modal.backdrop.querySelector('#btn-qi-ok').addEventListener('click', () => done(inp.value));
       inp.focus();
       inp.select?.();
+    });
+  }
+
+  _openQuickPickModal({ title, items }) {
+    return new Promise((resolve) => {
+      let selectedIdx = 0;
+      let resolved = false;
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const render = () => {
+        ul.innerHTML = items
+          .map(
+            (it, i) => `
+            <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+              <span>${escHtml(it.label)}</span>
+              ${it.sub ? `<span class="doc-sel-sub">${escHtml(it.sub)}</span>` : ''}
+            </li>`
+          )
+          .join('');
+      };
+
+      const modal = this.createModal({
+        id: 'quick-pick-modal',
+        title,
+        size: 'sm',
+        bodyHtml: `<ul class="doc-selector-list" id="qp-ul"></ul>`,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Elegir</span>
+            <span><kbd>Intro</kbd> Seleccionar</span>
+            <span><kbd>Esc</kbd> Cerrar</span>
+          </div>
+          <button type="button" class="btn" id="btn-qp-cancel">Cancelar</button>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && items.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx + 1) % items.length;
+            render();
+            return true;
+          }
+          if (e.key === 'ArrowUp' && items.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx - 1 + items.length) % items.length;
+            render();
+            return true;
+          }
+          if (e.key === 'Enter' && items[selectedIdx]) {
+            e.preventDefault();
+            e.stopPropagation();
+            const chosen = items[selectedIdx];
+            setTimeout(() => done(chosen), 0);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const ul = modal.backdrop.querySelector('#qp-ul');
+      render();
+      ul.addEventListener('click', (e) => {
+        const li = e.target.closest('.doc-selector-item');
+        if (li && items[Number(li.dataset.idx)]) done(items[Number(li.dataset.idx)]);
+      });
+      modal.backdrop.querySelector('#btn-qp-cancel').addEventListener('click', () => done(null));
+    });
+  }
+
+  // 15. FILTRO DE BÚSQUEDA PARA COPIAR LÍNEAS DE DOCUMENTOS EXISTENTES (Ctrl+I)
+  openCopyLinesFilterModal(initialFilters = {}) {
+    const defaultYear = String(this.odoo.companyInfo?.fiscalYear || new Date().getFullYear());
+    const init = {
+      yearFrom: initialFilters.yearFrom !== undefined ? initialFilters.yearFrom : defaultYear,
+      yearTo: initialFilters.yearTo !== undefined ? initialFilters.yearTo : defaultYear,
+      docTypes:
+        Array.isArray(initialFilters.docTypes) && initialFilters.docTypes.length > 0
+          ? initialFilters.docTypes
+          : ['delivery_unbilled'],
+      serie: initialFilters.serie || '',
+      number: initialFilters.number || '',
+      date: initialFilters.date || '',
+      customerCode: initialFilters.customerCode || '',
+      customerName: initialFilters.customerName || '',
+      customerId: initialFilters.customerId ?? null,
+    };
+
+    const docTypeOptions = [
+      { id: 'delivery_unbilled', label: 'Albarán no facturado', spaced: false },
+      { id: 'delivery_billed', label: 'Albarán facturado', spaced: false },
+      { id: 'invoice', label: 'Factura', spaced: false },
+      { id: 'order', label: 'Pedido', spaced: false },
+      { id: 'proforma', label: 'Proforma', spaced: false },
+      { id: 'quotation', label: 'Presupuesto', spaced: false },
+      { id: 'simplified', label: 'Factura simplificada', spaced: true },
+    ];
+
+    return new Promise((resolve) => {
+      let resolved = false;
+      let selectedCustomerId = init.customerId;
+      let selectedCustomerName = init.customerName;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const yearLabelText = (y) => {
+        const clean = String(y || '').trim();
+        if (!clean) return 'Todos los ejercicios';
+        if (/^\d{2}$/.test(clean)) return `Ejercicio 20${clean}`;
+        return `Ejercicio ${clean}`;
+      };
+
+      const modal = this.createModal({
+        id: 'copy-lines-filter',
+        title: 'Filtro',
+        size: 'md',
+        bodyHtml: `
+          <div class="copy-filter-banner">Condiciones búsqueda Documento de Venta</div>
+
+          <div class="copy-filter-years">
+            <div class="copy-year-row">
+              <label for="cf-year-from">Desde Ejercicio:</label>
+              <span class="copy-lookup-box year">
+                <input type="text" id="cf-year-from" value="${escHtml(init.yearFrom)}" autocomplete="off" />
+                <button type="button" class="copy-lookup-btn" id="btn-cf-year-from" tabindex="-1" title="Elegir ejercicio (F4)">🔍</button>
+              </span>
+              <span class="copy-year-desc" id="lbl-cf-year-from">${escHtml(yearLabelText(init.yearFrom))}</span>
+            </div>
+            <div class="copy-year-row">
+              <label for="cf-year-to">Hasta Ejercicio:</label>
+              <span class="copy-lookup-box year">
+                <input type="text" id="cf-year-to" value="${escHtml(init.yearTo)}" autocomplete="off" />
+                <button type="button" class="copy-lookup-btn" id="btn-cf-year-to" tabindex="-1" title="Elegir ejercicio (F4)">🔍</button>
+              </span>
+              <span class="copy-year-desc" id="lbl-cf-year-to">${escHtml(yearLabelText(init.yearTo))}</span>
+            </div>
+          </div>
+
+          <div class="copy-filter-columns">
+            <fieldset class="copy-filter-fieldset">
+              <legend>TIPO DE DOCUMENTO</legend>
+              <div class="copy-filter-checks">
+                ${docTypeOptions
+                  .map(
+                    (opt) => `
+                  <label class="copy-check-item ${opt.spaced ? 'spaced-top' : ''}">
+                    <input type="checkbox" class="cf-type-chk" value="${opt.id}" ${init.docTypes.includes(opt.id) ? 'checked' : ''} />
+                    <span>${escHtml(opt.label)}</span>
+                  </label>`
+                  )
+                  .join('')}
+              </div>
+            </fieldset>
+
+            <fieldset class="copy-filter-fieldset">
+              <legend>CONDICIONES</legend>
+              <div class="copy-filter-conds">
+                <div class="copy-cond-row">
+                  <label for="cf-serie">Serie:</label>
+                  <span class="copy-lookup-box cond">
+                    <input type="text" id="cf-serie" value="${escHtml(init.serie)}" autocomplete="off" />
+                    <button type="button" class="copy-lookup-btn" id="btn-cf-serie" tabindex="-1" title="Elegir serie (F4)">🔍</button>
+                  </span>
+                </div>
+                <div class="copy-cond-row">
+                  <label for="cf-number">Número:</label>
+                  <input type="text" id="cf-number" class="copy-plain-input" value="${escHtml(init.number)}" autocomplete="off" />
+                </div>
+                <div class="copy-cond-row">
+                  <label for="cf-date">Fecha:</label>
+                  <input type="date" id="cf-date" class="copy-date-input" value="${escHtml(init.date)}" />
+                </div>
+                <div>
+                  <div class="copy-cond-row">
+                    <label for="cf-customer">Cliente:</label>
+                    <span class="copy-lookup-box cond">
+                      <input type="text" id="cf-customer" value="${escHtml(init.customerCode)}" placeholder="Todos o código" autocomplete="off" />
+                      <button type="button" class="copy-lookup-btn" id="btn-cf-customer" tabindex="-1" title="Consultar clientes (F4)">🔍</button>
+                    </span>
+                  </div>
+                  <div class="copy-cust-label" id="lbl-cf-customer">${escHtml(selectedCustomerName || '')}</div>
+                </div>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="copy-filter-error" id="cf-error"></div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>F4</kbd> Buscar en campo</span>
+            <span><kbd>F10</kbd> Aceptar</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div class="copy-filter-actions">
+            <button type="button" class="btn-classic" id="btn-copy-filter-ok">
+              <span class="ico-ok">✔</span>
+              <span>ACEPTAR</span>
+            </button>
+            <button type="button" class="btn-classic" id="btn-copy-filter-cancel">
+              <span class="ico-cancel">✖</span>
+              <span>CANCELAR</span>
+            </button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'F10') {
+            e.preventDefault();
+            submit();
+            return true;
+          }
+          if (e.key === 'F4') {
+            e.preventDefault();
+            const active = document.activeElement;
+            if (active === yearFromInp) {
+              pickYear(yearFromInp, yearFromLbl);
+            } else if (active === yearToInp) {
+              pickYear(yearToInp, yearToLbl);
+            } else if (active === serieInp) {
+              pickSerie();
+            } else {
+              pickCustomer();
+            }
+            return true;
+          }
+          if (e.key === 'Enter') {
+            const active = document.activeElement;
+            const order = [yearFromInp, yearToInp, serieInp, numberInp, dateInp, custInp, okBtn];
+            const pos = order.indexOf(active);
+            if (pos >= 0 && pos < order.length - 1) {
+              e.preventDefault();
+              order[pos + 1].focus();
+              order[pos + 1].select?.();
+              return true;
+            }
+            if (active === okBtn) {
+              e.preventDefault();
+              submit();
+              return true;
+            }
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const yearFromInp = modal.backdrop.querySelector('#cf-year-from');
+      const yearToInp = modal.backdrop.querySelector('#cf-year-to');
+      const yearFromLbl = modal.backdrop.querySelector('#lbl-cf-year-from');
+      const yearToLbl = modal.backdrop.querySelector('#lbl-cf-year-to');
+      const serieInp = modal.backdrop.querySelector('#cf-serie');
+      const numberInp = modal.backdrop.querySelector('#cf-number');
+      const dateInp = modal.backdrop.querySelector('#cf-date');
+      const custInp = modal.backdrop.querySelector('#cf-customer');
+      const custLbl = modal.backdrop.querySelector('#lbl-cf-customer');
+      const errEl = modal.backdrop.querySelector('#cf-error');
+      const okBtn = modal.backdrop.querySelector('#btn-copy-filter-ok');
+
+      yearFromInp.addEventListener('input', () => {
+        yearFromLbl.textContent = yearLabelText(yearFromInp.value);
+      });
+      yearToInp.addEventListener('input', () => {
+        yearToLbl.textContent = yearLabelText(yearToInp.value);
+      });
+      custInp.addEventListener('input', () => {
+        selectedCustomerId = null;
+        selectedCustomerName = '';
+        custLbl.textContent = '';
+      });
+
+      const pickYear = async (targetInp, targetLbl) => {
+        const curNum = Number(defaultYear) || new Date().getFullYear();
+        const picked = await this._openQuickPickModal({
+          title: 'Seleccionar Ejercicio',
+          items: [
+            { value: String(curNum), label: String(curNum), sub: `Ejercicio ${curNum}` },
+            { value: String(curNum - 1), label: String(curNum - 1), sub: `Ejercicio ${curNum - 1}` },
+            { value: String(curNum - 2), label: String(curNum - 2), sub: `Ejercicio ${curNum - 2}` },
+            { value: '', label: '(Todos)', sub: 'Sin filtrar por ejercicio' },
+          ],
+        });
+        if (picked) {
+          targetInp.value = picked.value;
+          targetLbl.textContent = yearLabelText(picked.value);
+        }
+        targetInp.focus();
+        targetInp.select();
+      };
+
+      const pickSerie = async () => {
+        const seriesSet = new Set(DOC_TYPES.map((d) => d.serie));
+        if (this.odoo.isFacturaScripts()) {
+          if (this.odoo.fs?.resolvedSerie) seriesSet.add(this.odoo.fs.resolvedSerie);
+          if (this.odoo.fs?.resolvedSerieSimplified) seriesSet.add(this.odoo.fs.resolvedSerieSimplified);
+        }
+        const items = [
+          { value: '', label: '(Todas las series)', sub: 'Sin filtro de serie' },
+          ...[...seriesSet].map((s) => ({ value: s, label: s, sub: '' })),
+        ];
+        const picked = await this._openQuickPickModal({ title: 'Seleccionar Serie', items });
+        if (picked) {
+          serieInp.value = picked.value;
+        }
+        serieInp.focus();
+        serieInp.select();
+      };
+
+      const pickCustomer = async () => {
+        const chosen = await this.openCustomerLookup(custInp.value.trim());
+        if (chosen) {
+          selectedCustomerId = chosen.id;
+          selectedCustomerName = chosen.name;
+          custInp.value = chosen.code || '';
+          custLbl.textContent = chosen.name || '';
+        }
+        custInp.focus();
+        custInp.select();
+      };
+
+      modal.backdrop.querySelector('#btn-cf-year-from').addEventListener('click', () => pickYear(yearFromInp, yearFromLbl));
+      modal.backdrop.querySelector('#btn-cf-year-to').addEventListener('click', () => pickYear(yearToInp, yearToLbl));
+      modal.backdrop.querySelector('#btn-cf-serie').addEventListener('click', pickSerie);
+      modal.backdrop.querySelector('#btn-cf-customer').addEventListener('click', pickCustomer);
+
+      const submit = () => {
+        const docTypes = [...modal.backdrop.querySelectorAll('.cf-type-chk:checked')].map((c) => c.value);
+        if (docTypes.length === 0) {
+          errEl.textContent = 'Marca al menos un tipo de documento para realizar la búsqueda.';
+          return;
+        }
+        errEl.textContent = '';
+        done({
+          yearFrom: yearFromInp.value.trim(),
+          yearTo: yearToInp.value.trim(),
+          docTypes,
+          serie: serieInp.value.trim(),
+          number: numberInp.value.trim(),
+          date: dateInp.value.trim(),
+          customerCode: custInp.value.trim(),
+          customerId: selectedCustomerId,
+          customerName: selectedCustomerName,
+        });
+      };
+
+      okBtn.addEventListener('click', submit);
+      modal.backdrop.querySelector('#btn-copy-filter-cancel').addEventListener('click', () => done(null));
+
+      yearFromInp.focus();
+      yearFromInp.select();
+    });
+  }
+
+  // 16. RESULTADOS DE BÚSQUEDA Y SELECCIÓN DE LÍNEAS A COPIAR (Ctrl+I)
+  openCopyLinesResultsModal(docs) {
+    return new Promise((resolve) => {
+      let selectedDocIdx = 0;
+      let currentLines = [];
+      let checkedSet = new Set();
+      let linesReqId = 0;
+      let resolved = false;
+      let vtable = null;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (vtable) vtable.destroy();
+        modal.close();
+        resolve(val);
+      };
+
+      const buildDocRowHtml = (d, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td><strong>${escHtml(d.ref)}</strong></td>
+          <td>${escHtml(d.typeLabel)}</td>
+          <td>${escHtml(d.date || '—')}</td>
+          <td title="${escHtml(d.customer?.name || '—')}">${escHtml(d.customer?.name || '—')}</td>
+          <td>${escHtml(d.state || '—')}</td>
+          <td class="num"><strong>${formatMoney(d.totals?.grandTotal || 0)} €</strong></td>
+        </tr>`;
+
+      const modal = this.createModal({
+        id: 'copy-lines-results',
+        title: `Documentos de Venta (${docs.length}) — Seleccionar líneas a copiar`,
+        size: 'xl',
+        bodyHtml: `
+          <div class="lookup-table-wrap" style="height:185px">
+            <table class="lookup-table virtual">
+              <thead>
+                <tr>
+                  <th style="width:130px">NÚMERO</th>
+                  <th style="width:155px">TIPO</th>
+                  <th style="width:92px">FECHA</th>
+                  <th>CLIENTE</th>
+                  <th style="width:130px">ESTADO</th>
+                  <th class="num" style="width:100px">TOTAL €</th>
+                </tr>
+              </thead>
+              <tbody id="cl-docs-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="copy-results-lines-head">
+            <div id="cl-doc-caption"><strong>Selecciona un documento para ver sus líneas</strong></div>
+            <div class="copy-results-lines-actions">
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:600">
+                <input type="checkbox" id="cl-keep-prices" checked />
+                Mantener precios y descuentos origen
+              </label>
+              <button type="button" class="btn" id="btn-cl-all" style="padding:3px 8px;font-size:11.5px">Todas</button>
+              <button type="button" class="btn" id="btn-cl-none" style="padding:3px 8px;font-size:11.5px">Ninguna</button>
+            </div>
+          </div>
+
+          <div class="lookup-table-wrap" style="height:185px">
+            <table class="lookup-table">
+              <thead>
+                <tr>
+                  <th style="width:36px;text-align:center">SEL</th>
+                  <th style="width:110px">CÓDIGO</th>
+                  <th>DESCRIPCIÓN</th>
+                  <th class="num" style="width:76px">CANT.</th>
+                  <th class="num" style="width:90px">PRECIO €</th>
+                  <th class="num" style="width:65px">DTO.%</th>
+                  <th class="num" style="width:95px">IMPORTE €</th>
+                </tr>
+              </thead>
+              <tbody id="cl-lines-tbody"></tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Documento</span>
+            <span><kbd>F4</kbd> Volver al filtro</span>
+            <span><kbd>Intro</kbd> / <kbd>F10</kbd> Copiar líneas</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-cl-back">◀ Volver al filtro (F4)</button>
+            <button type="button" class="btn" id="btn-cl-cancel">Cancelar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-cl-copy">Copiar líneas (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'F4') {
+            e.preventDefault();
+            done({ action: 'back' });
+            return true;
+          }
+          if (e.key === 'ArrowDown' && docs.length > 0) {
+            e.preventDefault();
+            moveDocSelection(selectedDocIdx + 1);
+            return true;
+          }
+          if (e.key === 'ArrowUp' && docs.length > 0) {
+            e.preventDefault();
+            moveDocSelection(selectedDocIdx - 1);
+            return true;
+          }
+          if (e.key === 'PageDown' && docs.length > 0) {
+            e.preventDefault();
+            moveDocSelection(selectedDocIdx + 6);
+            return true;
+          }
+          if (e.key === 'PageUp' && docs.length > 0) {
+            e.preventDefault();
+            moveDocSelection(selectedDocIdx - 6);
+            return true;
+          }
+          if ((e.key === 'Enter' || e.key === 'F10') && docs.length > 0) {
+            e.preventDefault();
+            submitCopy();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (vtable) vtable.destroy();
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const docsTbody = modal.backdrop.querySelector('#cl-docs-tbody');
+      const docsWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      const linesTbody = modal.backdrop.querySelector('#cl-lines-tbody');
+      const captionEl = modal.backdrop.querySelector('#cl-doc-caption');
+      const keepPricesChk = modal.backdrop.querySelector('#cl-keep-prices');
+      const copyBtn = modal.backdrop.querySelector('#btn-cl-copy');
+
+      vtable = createVirtualTable({
+        tableWrap: docsWrap,
+        tbody: docsTbody,
+        colCount: 6,
+        rowHeight: 27,
+        overscan: 6,
+        buildRowHtml: buildDocRowHtml,
+      });
+      vtable.setData(
+        docs,
+        selectedDocIdx,
+        'No se encontraron documentos con esas condiciones. Pulsa F4 para modificar el filtro.'
+      );
+
+      const renderLinesTable = () => {
+        if (currentLines.length === 0) {
+          linesTbody.innerHTML =
+            '<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b">Este documento no tiene líneas de artículos.</td></tr>';
+          return;
+        }
+        linesTbody.innerHTML = currentLines
+          .map(
+            (l, i) => `
+            <tr data-line-idx="${i}">
+              <td style="text-align:center">
+                <input type="checkbox" class="cl-line-chk" data-line-idx="${i}" ${checkedSet.has(i) ? 'checked' : ''} />
+              </td>
+              <td><strong>${escHtml(l.code)}</strong></td>
+              <td title="${escHtml(l.description)}">${escHtml(l.description)}</td>
+              <td class="num">${formatMoney(l.qty)}</td>
+              <td class="num">${formatMoney(l.price)}</td>
+              <td class="num">${formatMoney(l.discount)}%</td>
+              <td class="num"><strong>${formatMoney(l.subtotal)}</strong></td>
+            </tr>`
+          )
+          .join('');
+      };
+
+      const loadSelectedDocLines = async () => {
+        const docItem = docs[selectedDocIdx];
+        if (!docItem) {
+          currentLines = [];
+          checkedSet.clear();
+          captionEl.innerHTML = '<strong>Sin documentos seleccionados</strong>';
+          linesTbody.innerHTML =
+            '<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b">Sin líneas para mostrar.</td></tr>';
+          copyBtn.disabled = true;
+          return;
+        }
+
+        const reqId = ++linesReqId;
+        captionEl.innerHTML = `Líneas de <strong>${escHtml(docItem.ref)}</strong> (${escHtml(docItem.typeLabel)}) — ${escHtml(docItem.customer?.name || '')}`;
+        linesTbody.innerHTML =
+          '<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b">Cargando líneas...</td></tr>';
+
+        try {
+          const loaded = await this.odoo.getDocumentLinesForCopy(docItem);
+          if (resolved || reqId !== linesReqId) return;
+          currentLines = Array.isArray(loaded) ? loaded : [];
+          checkedSet = new Set(currentLines.map((_, idx) => idx));
+          copyBtn.disabled = currentLines.length === 0;
+          renderLinesTable();
+        } catch (err) {
+          if (resolved || reqId !== linesReqId) return;
+          currentLines = [];
+          checkedSet.clear();
+          copyBtn.disabled = true;
+          linesTbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:18px;color:#dc2626">Error cargando líneas: ${escHtml(err?.message || String(err))}</td></tr>`;
+        }
+      };
+
+      const moveDocSelection = (nextIdx) => {
+        if (docs.length === 0) return;
+        const clamped = Math.max(0, Math.min(docs.length - 1, nextIdx));
+        if (clamped === selectedDocIdx) return;
+        const prevIdx = selectedDocIdx;
+        selectedDocIdx = clamped;
+        vtable.setSelected(prevIdx, selectedDocIdx);
+        loadSelectedDocLines();
+      };
+
+      const submitCopy = () => {
+        const docItem = docs[selectedDocIdx];
+        const pickedLines = currentLines.filter((_, idx) => checkedSet.has(idx));
+        if (!docItem || pickedLines.length === 0) return;
+        done({
+          action: 'copy',
+          doc: docItem,
+          lines: pickedLines,
+          keepOriginPrices: keepPricesChk.checked,
+        });
+      };
+
+      docsTbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveDocSelection(Number(tr.dataset.idx));
+      });
+
+      docsTbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        const idx = Number(tr.dataset.idx);
+        if (idx !== selectedDocIdx) {
+          moveDocSelection(idx);
+        } else {
+          submitCopy();
+        }
+      });
+
+      linesTbody.addEventListener('click', (e) => {
+        const chk = e.target.closest('.cl-line-chk');
+        if (chk) {
+          const idx = Number(chk.dataset.lineIdx);
+          if (chk.checked) checkedSet.add(idx);
+          else checkedSet.delete(idx);
+          return;
+        }
+        const tr = e.target.closest('tr[data-line-idx]');
+        if (!tr) return;
+        const idx = Number(tr.dataset.lineIdx);
+        const box = tr.querySelector('.cl-line-chk');
+        if (checkedSet.has(idx)) {
+          checkedSet.delete(idx);
+          if (box) box.checked = false;
+        } else {
+          checkedSet.add(idx);
+          if (box) box.checked = true;
+        }
+      });
+
+      modal.backdrop.querySelector('#btn-cl-all').addEventListener('click', () => {
+        checkedSet = new Set(currentLines.map((_, i) => i));
+        renderLinesTable();
+      });
+      modal.backdrop.querySelector('#btn-cl-none').addEventListener('click', () => {
+        checkedSet.clear();
+        renderLinesTable();
+      });
+      modal.backdrop.querySelector('#btn-cl-back').addEventListener('click', () => done({ action: 'back' }));
+      modal.backdrop.querySelector('#btn-cl-cancel').addEventListener('click', () => done(null));
+      copyBtn.addEventListener('click', submitCopy);
+
+      loadSelectedDocLines();
     });
   }
 }

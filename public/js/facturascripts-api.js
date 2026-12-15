@@ -1161,4 +1161,180 @@ export class FacturaScriptsAdapter {
 
     return results.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
+
+  async searchDocumentsForCopy(filters = {}) {
+    const types = Array.isArray(filters.docTypes) ? filters.docTypes : [];
+    if (types.length === 0) return [];
+
+    const wantAlb = types.includes('delivery_unbilled') || types.includes('delivery_billed');
+    const wantFac = types.includes('invoice') || types.includes('simplified');
+    const wantPed = types.includes('order');
+    const wantPre = types.includes('proforma') || types.includes('quotation');
+
+    const baseQuery = { limit: 80 };
+    if (filters.customerId != null && String(filters.customerId) !== '') {
+      baseQuery['filter[codcliente]'] = String(filters.customerId);
+    } else if (filters.customerCode && /^[a-zA-Z0-9_-]+$/.test(filters.customerCode.trim())) {
+      // Si coincide exactamente con algún cliente en caché, filtramos en servidor
+      const q = filters.customerCode.trim().toLowerCase();
+      const cached = (this.client.cachedCustomers || []).find(
+        (c) => String(c.code || '').toLowerCase() === q
+      );
+      if (cached) {
+        baseQuery['filter[codcliente]'] = String(cached.codcliente || cached.id);
+      }
+    }
+
+    const jobs = [];
+    if (wantAlb) {
+      jobs.push(
+        this.request('GET', 'albaranclientes', {
+          query: { ...baseQuery, 'sort[idalbaran]': 'DESC' },
+        }).then((rows) => ({ kind: 'albaran', rows }))
+      );
+    }
+    if (wantFac) {
+      jobs.push(
+        this.request('GET', 'facturaclientes', {
+          query: { ...baseQuery, 'sort[idfactura]': 'DESC' },
+        }).then((rows) => ({ kind: 'factura', rows }))
+      );
+    }
+    if (wantPed) {
+      jobs.push(
+        this.request('GET', 'pedidoclientes', {
+          query: { ...baseQuery, 'sort[idpedido]': 'DESC' },
+        }).then((rows) => ({ kind: 'pedido', rows }))
+      );
+    }
+    if (wantPre) {
+      jobs.push(
+        this.request('GET', 'presupuestoclientes', {
+          query: { ...baseQuery, 'sort[idpresupuesto]': 'DESC' },
+        }).then((rows) => ({ kind: 'presupuesto', rows }))
+      );
+    }
+
+    const settled = await Promise.allSettled(jobs);
+    const docs = [];
+
+    for (const res of settled) {
+      if (res.status !== 'fulfilled' || !Array.isArray(res.value?.rows)) continue;
+      const { kind, rows } = res.value;
+
+      for (const row of rows) {
+        const editable = row.editable !== undefined ? toBool(row.editable) : true;
+        const stateInfo = row.idestado != null ? this.docStatesById.get(Number(row.idestado)) : null;
+        let typeId = 'invoice';
+        let typeLabel = 'Factura';
+        let sourceModel = 'facturaclientes';
+        let sourceId = row.idfactura;
+
+        if (kind === 'albaran') {
+          sourceModel = 'albaranclientes';
+          sourceId = row.idalbaran;
+          typeId = editable ? 'delivery_unbilled' : 'delivery_billed';
+          typeLabel = editable ? 'Albarán no facturado' : 'Albarán facturado';
+        } else if (kind === 'factura') {
+          sourceModel = 'facturaclientes';
+          sourceId = row.idfactura;
+          const isSimp =
+            (this.resolvedSerieSimplified !== this.resolvedSerie && row.codserie === this.resolvedSerieSimplified) ||
+            /simpl|tpv/i.test(`${row.observaciones || ''} ${row.codserie || ''}`);
+          typeId = isSimp ? 'simplified' : 'invoice';
+          typeLabel = isSimp ? 'Factura simplificada' : 'Factura';
+        } else if (kind === 'pedido') {
+          sourceModel = 'pedidoclientes';
+          sourceId = row.idpedido;
+          typeId = 'order';
+          typeLabel = 'Pedido';
+        } else if (kind === 'presupuesto') {
+          sourceModel = 'presupuestoclientes';
+          sourceId = row.idpresupuesto;
+          const isProforma = /proforma/i.test(row.observaciones || '');
+          typeId = isProforma ? 'proforma' : 'quotation';
+          typeLabel = isProforma ? 'Proforma' : 'Presupuesto';
+        }
+
+        const date = normalizeFsDate(row.fecha);
+        const item = {
+          id: `${sourceModel}-${sourceId}`,
+          sourceId,
+          sourceModel,
+          ref: row.codigo || `${typeLabel} #${sourceId}`,
+          serie: row.codserie || '',
+          number: String(row.numero ?? row.codigo ?? sourceId ?? ''),
+          typeId,
+          typeLabel,
+          date,
+          fiscalYear: date.slice(0, 4),
+          customer: {
+            id: row.codcliente || '',
+            code: row.codcliente || '',
+            name: row.nombrecliente || row.codcliente || '',
+          },
+          state: stateInfo?.nombre || (editable ? 'Pendiente / Abierto' : 'Cerrado'),
+          totals: { grandTotal: Number(row.total || 0) },
+        };
+
+        if (this.client._matchesCopyFilters(item, filters)) {
+          docs.push(item);
+        }
+      }
+    }
+
+    return docs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }
+
+  async getDocumentLinesForCopy(docSummary) {
+    if (!docSummary || docSummary.sourceId == null) return [];
+    const map = {
+      facturaclientes: { endpoint: 'lineafacturaclientes', fk: 'idfactura' },
+      albaranclientes: { endpoint: 'lineaalbaranclientes', fk: 'idalbaran' },
+      pedidoclientes: { endpoint: 'lineapedidoclientes', fk: 'idpedido' },
+      presupuestoclientes: { endpoint: 'lineapresupuestoclientes', fk: 'idpresupuesto' },
+    };
+    const cfg = map[docSummary.sourceModel];
+    if (!cfg) return [];
+
+    let rawLines = [];
+    try {
+      rawLines = await this.request('GET', cfg.endpoint, {
+        query: { [`filter[${cfg.fk}]`]: docSummary.sourceId, 'sort[orden]': 'ASC', limit: 200 },
+      });
+    } catch {
+      rawLines = await this.request('GET', cfg.endpoint, {
+        query: { [`filter[${cfg.fk}]`]: docSummary.sourceId, limit: 200 },
+      }).catch(() => []);
+    }
+
+    const products = this.client.cachedProducts || (await this.client.getProducts().catch(() => []));
+    const byCode = new Map((products || []).map((p) => [String(p.code || '').toLowerCase(), p]));
+
+    return (Array.isArray(rawLines) ? rawLines : []).map((l) => {
+      const ref = String(l.referencia || '').trim();
+      const prod = ref ? byCode.get(ref.toLowerCase()) : null;
+      const qty = Number(l.cantidad ?? 1) || 1;
+      const price = Number(l.pvpunitario ?? 0);
+      const discount = Number(l.dtopor ?? 0);
+      const taxRate =
+        l.iva !== undefined && l.iva !== null
+          ? Number(l.iva)
+          : (l.codimpuesto && this.taxByCode.has(l.codimpuesto) ? this.taxByCode.get(l.codimpuesto) : prod?.taxRate ?? 21);
+
+      return {
+        productId: prod?.id || ref || null,
+        code: ref || prod?.code || '',
+        description: l.descripcion || prod?.name || ref || 'Artículo',
+        qty,
+        price,
+        discount,
+        taxRate,
+        codimpuesto: l.codimpuesto || prod?.codimpuesto || this.codeByRate.get(taxRate) || 'IVA21',
+        cost: Number(prod?.cost ?? 0),
+        stock: prod?.stock ?? null,
+        subtotal: Math.round(qty * price * (1 - discount / 100) * 100) / 100,
+      };
+    });
+  }
 }
