@@ -107,7 +107,8 @@ export class KeyboardManager {
         (e.key === 'F5' ||
           e.key.toLowerCase() === 'h' ||
           e.key.toLowerCase() === 'i' ||
-          e.key.toLowerCase() === 'n')) ||
+          e.key.toLowerCase() === 'n' ||
+          e.key.toLowerCase() === 't')) ||
       (!this.hasOpenModal() && e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a')
     ) {
       e.preventDefault();

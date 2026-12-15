@@ -510,6 +510,21 @@ export class OdooClient {
     return DEMO_PAYMENT_METHODS;
   }
 
+  getPricelists() {
+    if (this.isDemo()) {
+      const sample = DEMO_PRODUCTS[0]?.tariffs || [];
+      return sample.map((t) => ({ id: t.id, name: t.name }));
+    }
+    if (this.cachedPricelists && this.cachedPricelists.length > 0) {
+      return this.cachedPricelists.map((pl) => ({ id: pl.id, name: pl.name }));
+    }
+    const prodTariffs = this.cachedProducts?.[0]?.tariffs || [];
+    if (prodTariffs.length > 0) {
+      return prodTariffs.map((t) => ({ id: t.id, name: t.name }));
+    }
+    return [{ id: 'STD', name: 'Tarifa General' }];
+  }
+
   async getCustomers(forceRefresh = false) {
     if (this.isDemo()) {
       return DEMO_CUSTOMERS;

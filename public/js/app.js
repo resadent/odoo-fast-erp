@@ -44,6 +44,7 @@ const dom = {
   lblCustomerVat: document.getElementById('lbl-customer-vat'),
   lblCustomerAddr: document.getElementById('lbl-customer-addr'),
   lblCustomerTariff: document.getElementById('lbl-customer-tariff'),
+  btnChangeTariff: document.getElementById('btn-change-tariff'),
   lblCustomerDto: document.getElementById('lbl-customer-dto'),
   lblCustomerPayterm: document.getElementById('lbl-customer-payterm'),
   lblCustomerBalance: document.getElementById('lbl-customer-balance'),
@@ -193,17 +194,20 @@ function renderHeader() {
   if (doc.customer) {
     dom.lblCustomerVat.textContent = doc.customer.vat || '—';
     dom.lblCustomerAddr.textContent = `${doc.customer.address || ''} ${doc.customer.city || ''}`.trim() || '—';
-    dom.lblCustomerTariff.textContent = doc.customer.pricelistName || 'General';
+    dom.lblCustomerTariff.textContent = doc.pricelistName || doc.customer.pricelistName || 'General';
     dom.lblCustomerDto.textContent = `${formatMoney(doc.globalDiscount)}%`;
     dom.lblCustomerPayterm.textContent = doc.paymentTerm || 'Contado';
     dom.lblCustomerBalance.textContent = `${formatMoney(doc.customer.balance)} €`;
   } else {
     dom.lblCustomerVat.textContent = '—';
     dom.lblCustomerAddr.textContent = '—';
-    dom.lblCustomerTariff.textContent = '—';
+    dom.lblCustomerTariff.textContent = doc.pricelistName || '—';
     dom.lblCustomerDto.textContent = '0,00%';
     dom.lblCustomerPayterm.textContent = '—';
     dom.lblCustomerBalance.textContent = '0,00 €';
+  }
+  if (dom.btnChangeTariff) {
+    dom.btnChangeTariff.classList.toggle('overridden', Boolean(doc.pricelistOverridden));
   }
 }
 
@@ -479,10 +483,11 @@ function focusCurrentCell() {
 }
 
 function getTariffForCustomer(product, customer) {
-  if (!customer || customer.pricelistId == null || !product.tariffs || product.tariffs.length === 0) {
+  const targetId = doc?.pricelistId ?? customer?.pricelistId;
+  if (targetId == null || !product.tariffs || product.tariffs.length === 0) {
     return null;
   }
-  return product.tariffs.find((t) => String(t.id) === String(customer.pricelistId)) || null;
+  return product.tariffs.find((t) => String(t.id) === String(targetId)) || null;
 }
 
 function getPriceForCustomer(product, customer) {
@@ -689,12 +694,80 @@ async function selectCustomerFlow(initialQuery = '') {
 
 function applyCustomerToDoc(customer) {
   doc.customer = { ...customer };
+  doc.pricelistId = customer.pricelistId ?? null;
+  doc.pricelistName = customer.pricelistName || 'Tarifa General';
+  doc.pricelistOverridden = false;
   doc.globalDiscount = customer.discount || 0;
   doc.earlyPayDiscount = customer.earlyPayDiscount || 0;
   doc.paymentTerm = customer.paymentTerm || 'Contado';
   doc.shippingAddress = `${customer.address || ''}, ${customer.zip || ''} ${customer.city || ''}`.trim();
   renderHeader();
   renderTotalsAndCostBar();
+}
+
+// CAMBIAR TARIFA ACTIVA DEL DOCUMENTO (Ctrl + T)
+async function changeTariffFlow() {
+  if (!doc) return;
+  let tariffs = odoo.getPricelists();
+  if (!odoo.isDemo() && (!odoo.cachedPricelists || odoo.cachedPricelists.length === 0) && !odoo.cachedProducts) {
+    try {
+      await odoo.getProducts();
+      tariffs = odoo.getPricelists();
+    } catch {}
+  }
+  if (!tariffs || tariffs.length === 0) {
+    showToast('No hay tarifas disponibles.', 'warn');
+    focusCurrentCell();
+    return;
+  }
+
+  const validLines = doc.lines.filter((l) => l.productId || l.code);
+  const picked = await modals.openTariffSelector(tariffs, {
+    currentId: doc.pricelistId ?? doc.customer?.pricelistId ?? tariffs[0].id,
+    customerDefaultId: doc.customer?.pricelistId ?? null,
+    hasLines: validLines.length > 0,
+  });
+  if (!picked) {
+    focusCurrentCell();
+    return;
+  }
+
+  doc.pricelistId = picked.tariff.id;
+  doc.pricelistName = picked.tariff.name;
+  doc.pricelistOverridden = doc.customer
+    ? String(picked.tariff.id) !== String(doc.customer.pricelistId)
+    : true;
+
+  let updatedCount = 0;
+  if (picked.recalcLines && validLines.length > 0) {
+    try {
+      const products = await odoo.getProducts();
+      const byId = new Map(products.map((p) => [String(p.id), p]));
+      const byCode = new Map(products.map((p) => [String(p.code || '').toLowerCase(), p]));
+      for (const line of doc.lines) {
+        if (!line.productId && !line.code) continue;
+        const prod =
+          (line.productId != null && byId.get(String(line.productId))) ||
+          (line.code && byCode.get(String(line.code).toLowerCase())) ||
+          null;
+        if (!prod) continue;
+        const matched = getTariffForCustomer(prod, doc.customer);
+        line.price = matched ? matched.price : Number(prod.price ?? line.price ?? 0);
+        line.discount = matched?.lineDiscount || 0;
+        recalcLine(line);
+        updatedCount++;
+      }
+    } catch {}
+  }
+
+  renderAll();
+  showToast(
+    updatedCount > 0
+      ? `Tarifa cambiada a ${doc.pricelistName} (${updatedCount} ${updatedCount === 1 ? 'línea recalculada' : 'líneas recalculadas'}).`
+      : `Tarifa activa: ${doc.pricelistName}.`,
+    'success'
+  );
+  focusCurrentCell();
 }
 
 // HISTÓRICO DE VENTAS CLIENTE + ARTÍCULO (Ctrl + H)
@@ -1340,6 +1413,10 @@ keyboard.setGlobalHandler(async (e) => {
     await initNewDocument(doc.type, true);
     return;
   }
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 't') {
+    await changeTariffFlow();
+    return;
+  }
   if (e.key === 'F7') {
     const val = await modals.openQuickInputModal({
       title: 'Descuento Comercial Global (%) — F7',
@@ -1422,6 +1499,7 @@ document.getElementById('btn-change-doc').addEventListener('click', () => initNe
 document.getElementById('btn-convert-doc').addEventListener('click', convertDocumentTypeFlow);
 document.getElementById('btn-help').addEventListener('click', () => modals.openHelpModal());
 document.getElementById('btn-lookup-customer').addEventListener('click', () => selectCustomerFlow(''));
+document.getElementById('btn-change-tariff').addEventListener('click', changeTariffFlow);
 document.getElementById('parked-indicator').addEventListener('click', parkedDocsFlow);
 
 document.getElementById('hotkey-bar').addEventListener('click', async (e) => {

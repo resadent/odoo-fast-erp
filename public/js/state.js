@@ -41,6 +41,9 @@ export function createNewDocument(docType = DOC_TYPES[1], seqNumber = 1, default
     activeLineIndex: 0,
     activeField: 'code', // 'code' | 'qty' | 'cost' | 'price' | 'discount'
     costModeEnabled: false, // Ctrl+F5
+    pricelistId: defaultCustomer?.pricelistId ?? null,
+    pricelistName: defaultCustomer?.pricelistName || '',
+    pricelistOverridden: false,
     globalDiscount: defaultCustomer?.discount || 0,
     earlyPayDiscount: defaultCustomer?.earlyPayDiscount || 0,
     shippingCost: 0,

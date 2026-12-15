@@ -2404,6 +2404,7 @@ export class ModalManager {
             <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → (Coste) → Cantidad → Precio → Dto → Nueva línea</td></tr>
             <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa <strong>Coste en Tiempo Real</strong> para un artículo (se desactiva automáticamente para el siguiente)</td></tr>
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
+            <tr><td><kbd>Ctrl+T</kbd></td><td><strong>Cambiar tarifa activa en cualquier momento</strong> (por defecto usa la asignada al cliente)</td></tr>
             <tr><td><kbd>Ctrl+I</kbd></td><td><strong>Copiar líneas de documentos existentes</strong> (filtro por ejercicio, tipo, serie, número, fecha y cliente)</td></tr>
             <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
             <tr><td><kbd>Ctrl+A</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
@@ -3136,6 +3137,123 @@ export class ModalManager {
       copyBtn.addEventListener('click', submitCopy);
 
       loadSelectedDocLines();
+    });
+  }
+
+  // 17. SELECTOR DE TARIFA ACTIVA DEL DOCUMENTO (Ctrl+T)
+  openTariffSelector(tariffs, { currentId = null, customerDefaultId = null, hasLines = false } = {}) {
+    return new Promise((resolve) => {
+      let selectedIdx = Math.max(
+        0,
+        tariffs.findIndex((t) => String(t.id) === String(currentId))
+      );
+      let resolved = false;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        modal.close();
+        resolve(val);
+      };
+
+      const renderList = () => {
+        ul.innerHTML = tariffs
+          .map((t, i) => {
+            const tags = [];
+            if (currentId != null && String(t.id) === String(currentId)) tags.push('Activa');
+            if (customerDefaultId != null && String(t.id) === String(customerDefaultId)) tags.push('Cliente');
+            return `
+            <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
+              <span>${i < 9 ? `${i + 1}. ` : ''}${escHtml(t.name)}</span>
+              <span class="doc-sel-sub">${escHtml(tags.join(' · '))}</span>
+            </li>`;
+          })
+          .join('');
+      };
+
+      const confirmIdx = (idx) => {
+        const chosen = tariffs[idx];
+        if (!chosen) return;
+        const recalcChk = modal.backdrop.querySelector('#tariff-recalc-chk');
+        done({
+          tariff: chosen,
+          recalcLines: recalcChk ? recalcChk.checked : false,
+        });
+      };
+
+      const modal = this.createModal({
+        id: 'tariff-selector',
+        title: 'Cambiar Tarifa Activa — Ctrl+T',
+        size: 'md',
+        bodyHtml: `
+          <ul class="doc-selector-list" id="tariff-sel-ul"></ul>
+          ${
+            hasLines
+              ? `<label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;font-weight:600;cursor:pointer">
+                  <input type="checkbox" id="tariff-recalc-chk" checked />
+                  Recalcular precios de las líneas ya añadidas en este documento
+                </label>`
+              : ''
+          }
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Elegir</span>
+            ${tariffs.length > 0 ? `<span><kbd>1</kbd>-<kbd>${Math.min(9, tariffs.length)}</kbd> Acceso directo</span>` : ''}
+            <span><kbd>Intro</kbd> Aplicar</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btn-tariff-cancel">Cancelar (Esc)</button>
+            <button type="button" class="btn btn-primary" id="btn-tariff-ok">Aplicar (Intro)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown' && tariffs.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx + 1) % tariffs.length;
+            renderList();
+            return true;
+          }
+          if (e.key === 'ArrowUp' && tariffs.length > 0) {
+            e.preventDefault();
+            selectedIdx = (selectedIdx - 1 + tariffs.length) % tariffs.length;
+            renderList();
+            return true;
+          }
+          if (/^[1-9]$/.test(e.key)) {
+            const idx = Number(e.key) - 1;
+            if (idx < tariffs.length) {
+              e.preventDefault();
+              e.stopPropagation();
+              setTimeout(() => confirmIdx(idx), 50);
+              return true;
+            }
+          }
+          if (e.key === 'Enter' && tariffs[selectedIdx]) {
+            e.preventDefault();
+            e.stopPropagation();
+            setTimeout(() => confirmIdx(selectedIdx), 0);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            resolve(null);
+          }
+        },
+      });
+
+      const ul = modal.backdrop.querySelector('#tariff-sel-ul');
+      renderList();
+      ul.addEventListener('click', (e) => {
+        const li = e.target.closest('.doc-selector-item');
+        if (li) confirmIdx(Number(li.dataset.idx));
+      });
+      modal.backdrop.querySelector('#btn-tariff-ok').addEventListener('click', () => confirmIdx(selectedIdx));
+      modal.backdrop.querySelector('#btn-tariff-cancel').addEventListener('click', () => done(null));
     });
   }
 }

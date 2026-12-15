@@ -346,6 +346,31 @@ kbd {
   background: var(--blue-100);
 }
 
+.tariff-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tariff-link:hover {
+  background: var(--blue-100);
+  border-color: var(--blue-500);
+}
+
+.tariff-link.overridden {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
 .customer-subbar {
   margin-top: 6px;
   padding: 4px 8px;
