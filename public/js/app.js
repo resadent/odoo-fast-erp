@@ -224,7 +224,7 @@ function renderLines() {
       const lineMarginPct = line.subtotal > 0 ? (lineProfit / line.subtotal) * 100 : 0;
 
       return `
-        <tr class="${isActive ? 'active-row' : ''}" data-row="${idx}">
+        <tr class="${isActive ? 'active-row' : ''}" data-row="${idx}" tabindex="-1">
           <td class="idx-cell">${idx + 1}</td>
           <td>
             <input type="text" class="cell-input" data-row="${idx}" data-field="code"
@@ -271,6 +271,42 @@ function escapeAttr(val) {
 }
 
 function bindLineEvents() {
+  dom.linesTbody.querySelectorAll('tr[data-row]').forEach((tr) => {
+    const row = Number(tr.dataset.row);
+
+    tr.addEventListener('focus', () => {
+      dom.linesTbody.querySelectorAll('tr.row-selected').forEach((el) => el.classList.remove('row-selected'));
+      tr.classList.add('row-selected');
+    });
+
+    tr.addEventListener('blur', () => {
+      tr.classList.remove('row-selected');
+    });
+
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('.cell-input') || e.target.closest('.row-del-btn')) return;
+      selectRow(row);
+    });
+
+    tr.addEventListener('keydown', (e) => {
+      if (e.target !== tr) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (row < doc.lines.length - 1) selectRow(row + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (row > 0) selectRow(row - 1);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        focusCell(row, 'code');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        focusCell(row, 'description');
+      }
+    });
+  });
+
   dom.linesTbody.querySelectorAll('.cell-input').forEach((inp) => {
     const row = Number(inp.dataset.row);
     const field = inp.dataset.field;
@@ -407,10 +443,25 @@ function getEditableLineFields() {
     : ['code', 'description', 'qty', 'price', 'discount'];
 }
 
+function selectRow(row) {
+  if (row < 0 || row >= doc.lines.length) return;
+  doc.activeLineIndex = row;
+  doc.activeField = 'row';
+  highlightActiveRowOnly();
+  updateActiveProductBanner();
+  syncRealtimeCostBar();
+  const tr = dom.linesTbody.querySelector(`tr[data-row="${row}"]`);
+  if (tr) {
+    tr.scrollIntoView({ block: 'nearest' });
+    tr.focus();
+  }
+}
+
 function focusCell(row, field) {
   if (row < 0 || row >= doc.lines.length) return;
   doc.activeLineIndex = row;
   doc.activeField = field;
+  highlightActiveRowOnly();
   const inp = dom.linesTbody.querySelector(`input[data-row="${row}"][data-field="${field}"]`);
   if (inp) {
     inp.scrollIntoView({ block: 'nearest' });
@@ -420,7 +471,11 @@ function focusCell(row, field) {
 }
 
 function focusCurrentCell() {
-  focusCell(doc.activeLineIndex, doc.activeField || 'code');
+  if (doc.activeField === 'row') {
+    selectRow(doc.activeLineIndex);
+  } else {
+    focusCell(doc.activeLineIndex, doc.activeField || 'code');
+  }
 }
 
 function getTariffForCustomer(product, customer) {
@@ -477,15 +532,15 @@ async function lookupAndSelectProduct(row, initialQuery = '') {
 async function handleCellKeyDown(e, row, field, inp) {
   const line = doc.lines[row];
 
-  // Navegación entre filas (↑ / ↓) y columnas (← / →)
+  // Navegación entre filas (↑ / ↓) señalando la línea sin entrar en edición de código, y columnas (← / →)
   if (e.key === 'ArrowDown') {
     e.preventDefault();
-    if (row < doc.lines.length - 1) focusCell(row + 1, field);
+    if (row < doc.lines.length - 1) selectRow(row + 1);
     return;
   }
   if (e.key === 'ArrowUp') {
     e.preventDefault();
-    if (row > 0) focusCell(row - 1, field);
+    if (row > 0) selectRow(row - 1);
     return;
   }
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -498,7 +553,11 @@ async function handleCellKeyDown(e, row, field, inp) {
       const allSelected = selStart === 0 && selEnd === len;
       if (e.key === 'ArrowLeft' && colIdx > 0 && (allSelected || (selStart === 0 && selEnd === 0))) {
         e.preventDefault();
-        focusCell(row, fields[colIdx - 1]);
+        if (field === 'description') {
+          selectRow(row);
+        } else {
+          focusCell(row, fields[colIdx - 1]);
+        }
         return;
       }
       if (e.key === 'ArrowRight' && colIdx < fields.length - 1 && (allSelected || (selStart === len && selEnd === len))) {
@@ -603,7 +662,7 @@ function deleteLine(idx) {
   renderLines();
   renderTotalsAndCostBar();
   updateActiveProductBanner();
-  focusCell(doc.activeLineIndex, 'code');
+  selectRow(doc.activeLineIndex);
 }
 
 // SELECCIÓN DE CLIENTE (F4 en Cliente o F3 desde cualquier sitio)
@@ -771,12 +830,12 @@ async function copyDocumentLinesFlow() {
 
     doc.lines = [...existingValidLines, ...copiedLines, createEmptyLine()];
     doc.activeLineIndex = doc.lines.length - 1;
-    doc.activeField = 'code';
+    doc.activeField = 'row';
 
     renderLines();
     renderTotalsAndCostBar();
     updateActiveProductBanner();
-    focusCell(doc.activeLineIndex, 'code');
+    selectRow(doc.activeLineIndex);
     showToast(
       `Copiadas ${copiedLines.length} ${copiedLines.length === 1 ? 'línea' : 'líneas'} desde ${pickResult.doc.ref}.`,
       'success'
@@ -1255,11 +1314,12 @@ keyboard.setGlobalHandler(async (e) => {
     return;
   }
   if (e.key === 'F4') {
-    if (document.activeElement?.classList?.contains('cell-input')) {
-      const q = document.activeElement.dataset.field === 'code' ? document.activeElement.value.trim() : '';
+    const active = document.activeElement;
+    if (active?.classList?.contains('cell-input') || active?.closest?.('#lines-table')) {
+      const q = active.dataset?.field === 'code' ? active.value.trim() : '';
       await lookupAndSelectProduct(doc.activeLineIndex, q);
     } else {
-      const q = document.activeElement === dom.inpCustomerCode ? dom.inpCustomerCode.value.trim() : '';
+      const q = active === dom.inpCustomerCode ? dom.inpCustomerCode.value.trim() : '';
       await selectCustomerFlow(q);
     }
     return;
@@ -1336,13 +1396,13 @@ keyboard.setGlobalHandler(async (e) => {
   }
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const active = document.activeElement;
-    if (!active || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+    if (!active || (!/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && !active.matches?.('tr[data-row]'))) {
       e.preventDefault();
       const targetRow =
         e.key === 'ArrowDown'
           ? Math.min(doc.lines.length - 1, doc.activeLineIndex + 1)
           : Math.max(0, doc.activeLineIndex - 1);
-      focusCell(targetRow, doc.activeField || 'code');
+      selectRow(targetRow);
       return;
     }
   }
@@ -1351,7 +1411,7 @@ keyboard.setGlobalHandler(async (e) => {
     if (!hasLines) {
       await initNewDocument(doc.type, true);
     } else {
-      focusCell(doc.activeLineIndex, 'code');
+      selectRow(doc.activeLineIndex);
     }
   }
 });
