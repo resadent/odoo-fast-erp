@@ -792,7 +792,7 @@ function toggleCostMode() {
   renderTotalsAndCostBar();
   showToast(
     doc.costModeEnabled
-      ? 'Modo COSTE en tiempo real ACTIVADO (Ctrl+F5): al introducir un artículo se detendrá primero en Coste antes de Cantidad.'
+      ? 'Modo COSTE activado para un artículo (Ctrl+F5): se desactivará automáticamente al confirmar el coste.'
       : 'Modo COSTE en tiempo real desactivado.',
     doc.costModeEnabled ? 'success' : 'info'
   );
@@ -1222,23 +1222,19 @@ dom.inpRealtimeCost.addEventListener('input', () => {
 dom.inpRealtimeCost.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
-    const line = doc.lines[doc.activeLineIndex];
+    const row = doc.activeLineIndex;
+    const line = doc.lines[row];
     if (line) {
       const nextCost = parseLocaleNumber(dom.inpRealtimeCost.value);
       line.cost = nextCost;
       line.costModified = line.costModified || nextCost !== Number(line.originalCost || 0);
       dom.inpRealtimeCost.value = formatMoney(line.cost);
-      const rowCostInp = dom.linesTbody.querySelector(
-        `input[data-row="${doc.activeLineIndex}"][data-field="cost"]`
-      );
-      if (rowCostInp) {
-        rowCostInp.value = formatMoney(line.cost);
-        rowCostInp.classList.toggle('cell-cost-modified', line.costModified);
-      }
-      updateRowCalculatedCells(doc.activeLineIndex);
-      renderTotalsAndCostBar();
     }
-    focusCell(doc.activeLineIndex, 'qty');
+    doc.costModeEnabled = false;
+    renderLines();
+    renderTotalsAndCostBar();
+    updateActiveProductBanner();
+    focusCell(row, 'qty');
   }
 });
 

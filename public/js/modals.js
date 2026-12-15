@@ -2402,7 +2402,7 @@ export class ModalManager {
             <tr><td><kbd>F4</kbd> (dentro de Artículos)</td><td>Abrir <strong>Búsqueda Avanzada</strong> por código, descripción, familia, proveedor y stock</td></tr>
             <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> (en Artículos)</td><td>Ver <strong>Histórico de Ventas</strong> / <strong>Histórico de Compras</strong> del artículo</td></tr>
             <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → (Coste) → Cantidad → Precio → Dto → Nueva línea</td></tr>
-            <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa/desactiva <strong>Coste en Tiempo Real</strong> (para modificar el coste y calcular beneficio neto al vuelo)</td></tr>
+            <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa <strong>Coste en Tiempo Real</strong> para un artículo (se desactiva automáticamente para el siguiente)</td></tr>
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
             <tr><td><kbd>Ctrl+I</kbd></td><td><strong>Copiar líneas de documentos existentes</strong> (filtro por ejercicio, tipo, serie, número, fecha y cliente)</td></tr>
             <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
