@@ -1550,6 +1550,7 @@ document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
 
 // ARRANQUE INICIAL
 async function bootstrap() {
+  await odoo.initConfig();
   updateConnectionBadge();
   if (!odoo.isDemo()) {
     odoo.authenticate().then(() => updateConnectionBadge()).catch(() => {});

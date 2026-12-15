@@ -285,6 +285,47 @@ async fn facturascripts_export_pdf(
     }))
 }
 
+fn config_ini_path() -> Result<std::path::PathBuf, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("No se pudo localizar la carpeta del programa: {e}"))?;
+    let exe_dir = exe_path
+        .parent()
+        .ok_or_else(|| "No se pudo obtener el directorio del ejecutable".to_string())?;
+    Ok(exe_dir.join("config.ini"))
+}
+
+#[tauri::command]
+fn load_config_ini() -> Result<Value, String> {
+    let path = config_ini_path()?;
+    let path_str = path.to_string_lossy().to_string();
+    if !path.exists() {
+        return Ok(json!({
+            "exists": false,
+            "path": path_str,
+            "content": ""
+        }));
+    }
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Error leyendo {path_str}: {e}"))?;
+    Ok(json!({
+        "exists": true,
+        "path": path_str,
+        "content": content
+    }))
+}
+
+#[tauri::command]
+fn save_config_ini(content: String) -> Result<Value, String> {
+    let path = config_ini_path()?;
+    let path_str = path.to_string_lossy().to_string();
+    std::fs::write(&path, content.as_bytes())
+        .map_err(|e| format!("Error guardando {path_str}: {e}"))?;
+    Ok(json!({
+        "ok": true,
+        "path": path_str
+    }))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let client = reqwest::Client::builder()
@@ -299,7 +340,9 @@ pub fn run() {
             odoo_jsonrpc,
             odoo_json2,
             facturascripts_request,
-            facturascripts_export_pdf
+            facturascripts_export_pdf,
+            load_config_ini,
+            save_config_ini
         ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando Odoo FastERP (Tauri)");

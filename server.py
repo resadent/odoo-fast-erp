@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
+CONFIG_INI_PATH = Path(__file__).resolve().parent / "config.ini"
 
 
 class FastERPHandler(http.server.SimpleHTTPRequestHandler):
@@ -56,6 +57,16 @@ class FastERPHandler(http.server.SimpleHTTPRequestHandler):
         if self.path == "/api/health":
             self._send_json(200, b'{"ok":true,"runtime":"python3","odoo19":true,"facturascripts":true}')
             return
+        if self.path == "/api/config/ini":
+            try:
+                exists = CONFIG_INI_PATH.is_file()
+                content = CONFIG_INI_PATH.read_text(encoding="utf-8") if exists else ""
+                payload = json.dumps({"exists": exists, "path": str(CONFIG_INI_PATH), "content": content}).encode("utf-8")
+                self._send_json(200, payload)
+            except Exception as exc:
+                payload = json.dumps({"error": {"message": f"Error leyendo config.ini: {exc}"}}).encode("utf-8")
+                self._send_json(500, payload)
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -65,6 +76,17 @@ class FastERPHandler(http.server.SimpleHTTPRequestHandler):
             data = json.loads(raw.decode("utf-8"))
         except Exception:
             self._send_json(400, b'{"error":{"message":"JSON invalido"}}')
+            return
+
+        if self.path == "/api/config/ini":
+            try:
+                ini_content = str(data.get("content", ""))
+                CONFIG_INI_PATH.write_text(ini_content, encoding="utf-8")
+                payload = json.dumps({"ok": True, "path": str(CONFIG_INI_PATH)}).encode("utf-8")
+                self._send_json(200, payload)
+            except Exception as exc:
+                payload = json.dumps({"error": {"message": f"Error guardando config.ini: {exc}"}}).encode("utf-8")
+                self._send_json(500, payload)
             return
 
         if self.path == "/api/odoo/jsonrpc":

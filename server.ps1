@@ -5,6 +5,7 @@
 
 $ErrorActionPreference = "Stop"
 $PublicDir = Join-Path $PSScriptRoot "public"
+$ConfigIniPath = Join-Path $PSScriptRoot "config.ini"
 
 $MimeTypes = @{
     ".html" = "text/html; charset=utf-8"
@@ -194,6 +195,34 @@ try {
             if ($Path -eq "/api/health") {
                 $Bytes = [System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"runtime":"powershell-tcp","odoo19":true,"facturascripts":true}')
                 Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" $Bytes
+                continue
+            }
+
+            if ($Path -eq "/api/config/ini" -and $Req.Method -eq "GET") {
+                try {
+                    $Exists = Test-Path $ConfigIniPath -PathType Leaf
+                    $IniText = if ($Exists) { [System.IO.File]::ReadAllText($ConfigIniPath, [System.Text.Encoding]::UTF8) } else { "" }
+                    $OutJson = (@{ exists = [bool]$Exists; path = $ConfigIniPath; content = $IniText } | ConvertTo-Json -Compress)
+                    Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($OutJson))
+                } catch {
+                    $ErrJson = (@{ error = @{ message = "Error leyendo config.ini: $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+                    Write-HttpResponse $Stream 500 "Internal Server Error" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($ErrJson))
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/config/ini" -and $Req.Method -eq "POST") {
+                try {
+                    $Payload = $Req.Body | ConvertFrom-Json
+                    $IniContent = if ($null -ne $Payload.content) { [string]$Payload.content } else { "" }
+                    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                    [System.IO.File]::WriteAllText($ConfigIniPath, $IniContent, $Utf8NoBom)
+                    $OutJson = (@{ ok = $true; path = $ConfigIniPath } | ConvertTo-Json -Compress)
+                    Write-HttpResponse $Stream 200 "OK" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($OutJson))
+                } catch {
+                    $ErrJson = (@{ error = @{ message = "Error guardando config.ini: $($_.Exception.Message)" } } | ConvertTo-Json -Compress)
+                    Write-HttpResponse $Stream 500 "Internal Server Error" "application/json; charset=utf-8" ([System.Text.Encoding]::UTF8.GetBytes($ErrJson))
+                }
                 continue
             }
 

@@ -2256,7 +2256,10 @@ export class ModalManager {
               <strong>FacturaScripts API REST v3:</strong> Activa la API en <em>Administrador → Panel de control → Avanzado</em> y crea una Clave API con permisos sobre clientes, productos, variantes, stocks, tarifas, formas de pago y documentos de venta.
             </div>
           </div>
-          <div id="cfg-status" style="margin-top:10px;font-size:12px;font-weight:700;line-height:1.45"></div>
+          <div id="cfg-ini-path" style="margin-top:8px;font-size:11px;color:#64748b">
+            Archivo de configuración: <code>${escHtml(this.odoo.configIniPath || 'config.ini (carpeta del programa)')}</code>
+          </div>
+          <div id="cfg-status" style="margin-top:8px;font-size:12px;font-weight:700;line-height:1.45"></div>
         `,
         footerHtml: `
           <div class="modal-hints"><span><kbd>F10</kbd> Guardar y conectar</span><span><kbd>Esc</kbd> Cerrar</span></div>
@@ -2371,9 +2374,15 @@ export class ModalManager {
         }
       };
 
-      const save = () => {
+      const save = async () => {
         const next = readForm();
-        this.odoo.saveConfig(next);
+        this.odoo.saveConfig(next, { persistIni: false });
+        try {
+          await this.odoo.saveConfigToIni(next);
+        } catch (err) {
+          statusEl.style.color = '#b45309';
+          statusEl.textContent = `Aviso: no se pudo escribir config.ini (${err?.message || String(err)}).`;
+        }
         done(next);
       };
 

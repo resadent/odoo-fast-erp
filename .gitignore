@@ -2,6 +2,7 @@
 *.exe
 *.pdb
 *.log
+config.ini
 src-tauri/target/
 src-tauri/gen/
 

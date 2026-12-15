@@ -19,6 +19,7 @@ const STORAGE_SIM_SEQ_KEY = 'odoo_fasterp_sim_seq_v1';
 
 export class OdooClient {
   constructor() {
+    this.configIniPath = null;
     this.config = this.loadConfig();
     this.uid = null;
     this.serverVersion = null;
@@ -40,8 +41,8 @@ export class OdooClient {
     this.fs = new FacturaScriptsAdapter(this);
   }
 
-  loadConfig() {
-    const defaults = {
+  getDefaultConfig() {
+    return {
       mode: 'demo', // 'demo' | 'odoo' | 'facturascripts'
       protocol: 'jsonrpc', // 'jsonrpc' (Usuario + Contraseña o API Key) | 'json2' (Odoo 19 Bearer API Key)
       odooUrl: 'http://localhost:8069',
@@ -60,6 +61,119 @@ export class OdooClient {
       defaultCustomerCode: '000001',
       showKeystrokeHud: true,
     };
+  }
+
+  parseConfigIni(text) {
+    const defaults = this.getDefaultConfig();
+    const boolKeys = new Set([
+      'fsAutoEmitInvoice',
+      'simulationMode',
+      'useProxy',
+      'disableVerifactu',
+      'showKeystrokeHud',
+    ]);
+    const parsed = {};
+    for (const rawLine of String(text || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+      if (line.startsWith('[') && line.endsWith(']')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      if (!(key in defaults)) continue;
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+        (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (boolKeys.has(key)) {
+        parsed[key] = ['true', '1', 'yes', 'si', 'on'].includes(val.toLowerCase());
+      } else {
+        parsed[key] = val;
+      }
+    }
+    return parsed;
+  }
+
+  serializeConfigIni(cfg = this.config) {
+    const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, '');
+    const b = (v) => (v ? 'true' : 'false');
+    return [
+      '# Configuracion FastERP (menu F12)',
+      '',
+      '[general]',
+      `mode=${clean(cfg.mode)}`,
+      `simulationMode=${b(cfg.simulationMode)}`,
+      `useProxy=${b(cfg.useProxy)}`,
+      `disableVerifactu=${b(cfg.disableVerifactu)}`,
+      `defaultCustomerCode=${clean(cfg.defaultCustomerCode)}`,
+      `showKeystrokeHud=${b(cfg.showKeystrokeHud)}`,
+      '',
+      '[odoo]',
+      `protocol=${clean(cfg.protocol)}`,
+      `odooUrl=${clean(cfg.odooUrl)}`,
+      `db=${clean(cfg.db)}`,
+      `username=${clean(cfg.username)}`,
+      `apiKey=${clean(cfg.apiKey)}`,
+      '',
+      '[facturascripts]',
+      `fsUrl=${clean(cfg.fsUrl)}`,
+      `fsApiKey=${clean(cfg.fsApiKey)}`,
+      `fsCodAlmacen=${clean(cfg.fsCodAlmacen)}`,
+      `fsCodSerie=${clean(cfg.fsCodSerie)}`,
+      `fsCodSerieSimplified=${clean(cfg.fsCodSerieSimplified)}`,
+      `fsAutoEmitInvoice=${b(cfg.fsAutoEmitInvoice)}`,
+      '',
+    ].join('\n');
+  }
+
+  async loadConfigFromIni() {
+    if (this.isTauri()) {
+      return this.invokeTauri('load_config_ini', {});
+    }
+    const res = await fetch('/api/config/ini', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async saveConfigToIni(cfg = this.config) {
+    const content = this.serializeConfigIni(cfg);
+    if (this.isTauri()) {
+      const res = await this.invokeTauri('save_config_ini', { content });
+      if (res?.path) this.configIniPath = res.path;
+      return res;
+    }
+    const res = await fetch('/api/config/ini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data?.path) this.configIniPath = data.path;
+    return data;
+  }
+
+  async initConfig() {
+    try {
+      const res = await this.loadConfigFromIni();
+      if (res?.path) this.configIniPath = res.path;
+      if (res?.exists) {
+        const parsed = this.parseConfigIni(res.content);
+        this.saveConfig({ ...this.getDefaultConfig(), ...parsed }, { persistIni: false });
+      } else {
+        await this.saveConfigToIni(this.config);
+      }
+    } catch (err) {
+      console.warn('No se pudo cargar/inicializar config.ini, usando configuracion local:', err);
+    }
+    return this.config;
+  }
+
+  loadConfig() {
+    const defaults = this.getDefaultConfig();
     try {
       const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
       if (raw) return { ...defaults, ...JSON.parse(raw) };
@@ -68,7 +182,7 @@ export class OdooClient {
     return defaults;
   }
 
-  saveConfig(newConfig) {
+  saveConfig(newConfig, { persistIni = true } = {}) {
     this.config = { ...this.config, ...newConfig };
     this.uid = null;
     this.serverVersion = null;
@@ -87,6 +201,11 @@ export class OdooClient {
     try {
       localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(this.config));
     } catch {}
+    if (persistIni) {
+      this.saveConfigToIni(this.config).catch((err) => {
+        console.warn('No se pudo guardar config.ini:', err);
+      });
+    }
   }
 
   isOdoo() {
