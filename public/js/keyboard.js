@@ -104,12 +104,16 @@ export class KeyboardManager {
       e.key === 'F8' ||
       e.key === 'F10' ||
       (e.ctrlKey &&
-        (e.key === 'F5' || e.key.toLowerCase() === 'h' || e.key.toLowerCase() === 'i' || e.key.toLowerCase() === 'n'))
+        (e.key === 'F5' ||
+          e.key.toLowerCase() === 'h' ||
+          e.key.toLowerCase() === 'i' ||
+          e.key.toLowerCase() === 'n')) ||
+      (!this.hasOpenModal() && e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a')
     ) {
       e.preventDefault();
     }
     if (e.key === 'F11' || e.key === 'F12') {
-      // Capturar F11 (Aparcar) y F12 (Config Odoo) sin abrir pantalla completa / devtools por accidente
+      // Capturar F11 / Ctrl+F11 (Cambiar tipo doc) y F12 (Config Odoo) sin abrir pantalla completa / devtools por accidente
       e.preventDefault();
     }
 

@@ -173,7 +173,7 @@ export class ModalManager {
   }
 
   // 1. SELECTOR DE TIPO DE DOCUMENTO ("Elija un documento")
-  openDocTypeSelector(currentTypeId) {
+  openDocTypeSelector(currentTypeId, customTitle = null) {
     return new Promise((resolve) => {
       let selectedIdx = Math.max(
         0,
@@ -201,7 +201,7 @@ export class ModalManager {
 
       const modal = this.createModal({
         id: 'doc-type-selector',
-        title: 'Elija un documento — Facturación Comercial',
+        title: customTitle || 'Elija un documento — Facturación Comercial',
         size: 'md',
         bodyHtml: `<ul class="doc-selector-list" id="doc-sel-ul"></ul>`,
         footerHtml: `
@@ -2103,7 +2103,7 @@ export class ModalManager {
 
       const modal = this.createModal({
         id: 'parked-modal',
-        title: 'Aparcar / Recuperar Documentos (F11)',
+        title: 'Aparcar / Recuperar Documentos (Ctrl+A)',
         size: 'md',
         bodyHtml: `<ul class="doc-selector-list" id="parked-ul"></ul>`,
         footerHtml: `
@@ -2406,7 +2406,8 @@ export class ModalManager {
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
             <tr><td><kbd>Ctrl+I</kbd></td><td><strong>Copiar líneas de documentos existentes</strong> (filtro por ejercicio, tipo, serie, número, fecha y cliente)</td></tr>
             <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
-            <tr><td><kbd>F11</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
+            <tr><td><kbd>Ctrl+A</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
+            <tr><td><kbd>Ctrl+F11</kbd></td><td><strong>Cambiar tipo del documento abierto</strong> conservando líneas y cliente (ej. Albarán → Fra. Simplificada)</td></tr>
             <tr><td><kbd>F2</kbd></td><td>Buscar y reimprimir documentos recientes</td></tr>
             <tr><td><kbd>F3</kbd> / <kbd>F7</kbd> / <kbd>F8</kbd></td><td>Ir a Cliente / Descuento global rápido / Observaciones rápidas</td></tr>
             <tr><td><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></td><td>Moverse por las líneas y columnas editables de la venta</td></tr>

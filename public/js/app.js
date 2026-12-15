@@ -1049,7 +1049,42 @@ function printDocument(record, format = 'a4', unvalued = false) {
   window.print();
 }
 
-// APARCAR / RECUPERAR (F11)
+// CAMBIAR EL TIPO DEL DOCUMENTO ABIERTO CONSERVANDO SUS LÍNEAS (Ctrl+F11)
+async function convertDocumentTypeFlow() {
+  if (!doc) return;
+  const picked = await modals.openDocTypeSelector(
+    doc.type.id,
+    'Cambiar tipo del documento abierto — Ctrl+F11'
+  );
+  if (!picked || picked.id === doc.type.id) {
+    focusCurrentCell();
+    return;
+  }
+
+  const prevType = doc.type;
+  doc.type = picked;
+  if (!doc.serie || doc.serie === prevType.serie) {
+    doc.serie = picked.serie;
+  }
+  doc.number = odoo.getNextDemoNumber(picked.id);
+
+  if (picked.isTpv && !doc.customer) {
+    try {
+      const customers = await odoo.getCustomers();
+      const defCustomer =
+        customers.find((c) => c.code === odoo.config.defaultCustomerCode) || customers[0] || null;
+      if (defCustomer) {
+        applyCustomerToDoc(defCustomer);
+      }
+    } catch {}
+  }
+
+  renderAll();
+  showToast(`Documento cambiado de ${prevType.label} a ${picked.label} (líneas conservadas).`, 'success');
+  focusCurrentCell();
+}
+
+// APARCAR / RECUPERAR (Ctrl+A)
 async function parkedDocsFlow() {
   const validLines = doc.lines.filter((l) => l.productId || l.code);
   const res = await modals.openParkedModal(parkedDocs, validLines.length > 0);
@@ -1061,7 +1096,7 @@ async function parkedDocsFlow() {
     const totals = calculateDocumentTotals(doc);
     parkedDocs.unshift({ ...JSON.parse(JSON.stringify(doc)), savedTotal: totals.grandTotal });
     saveParkedDocuments(parkedDocs);
-    showToast('Documento aparcado correctamente (F11 para recuperar).', 'success');
+    showToast('Documento aparcado correctamente (Ctrl+A para recuperar).', 'success');
     await initNewDocument(doc.type, false);
   } else if (res.action === 'recall') {
     const [recalled] = parkedDocs.splice(res.idx, 1);
@@ -1273,8 +1308,12 @@ keyboard.setGlobalHandler(async (e) => {
     await finalizeDocumentFlow();
     return;
   }
-  if (e.key === 'F11') {
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'a') {
     await parkedDocsFlow();
+    return;
+  }
+  if (e.ctrlKey && e.key === 'F11') {
+    await convertDocumentTypeFlow();
     return;
   }
   if (e.key === 'F12') {
@@ -1316,6 +1355,7 @@ keyboard.setGlobalHandler(async (e) => {
 // BOTONES SUPERIORES Y BARRA INFERIOR (para quien también quiera hacer clic)
 document.getElementById('btn-config-odoo').addEventListener('click', configOdooFlow);
 document.getElementById('btn-change-doc').addEventListener('click', () => initNewDocument(doc.type, true));
+document.getElementById('btn-convert-doc').addEventListener('click', convertDocumentTypeFlow);
 document.getElementById('btn-help').addEventListener('click', () => modals.openHelpModal());
 document.getElementById('btn-lookup-customer').addEventListener('click', () => selectCustomerFlow(''));
 document.getElementById('parked-indicator').addEventListener('click', parkedDocsFlow);
