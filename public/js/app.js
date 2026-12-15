@@ -452,10 +452,17 @@ function applyProductToLine(row, product) {
   line.stock = product.stock;
   recalcLine(line);
 
+  doc.activeLineIndex = row;
   renderLines();
   renderTotalsAndCostBar();
   updateActiveProductBanner();
-  focusCell(row, 'qty');
+  if (doc.costModeEnabled) {
+    syncRealtimeCostBar();
+    dom.inpRealtimeCost.focus();
+    dom.inpRealtimeCost.select();
+  } else {
+    focusCell(row, 'qty');
+  }
 }
 
 async function lookupAndSelectProduct(row, initialQuery = '') {
@@ -539,14 +546,7 @@ async function handleCellKeyDown(e, row, field, inp) {
         await modals.openStockAlert(line.description, line.stock, line.qty);
       }
 
-      // Si Ctrl+F5 (Modo Coste en tiempo real) está activo, paramos en el campo COSTE abajo!
-      if (doc.costModeEnabled) {
-        syncRealtimeCostBar();
-        dom.inpRealtimeCost.focus();
-        dom.inpRealtimeCost.select();
-      } else {
-        focusCell(row, 'price');
-      }
+      focusCell(row, 'price');
       return;
     }
 
@@ -792,7 +792,7 @@ function toggleCostMode() {
   renderTotalsAndCostBar();
   showToast(
     doc.costModeEnabled
-      ? 'Modo COSTE en tiempo real ACTIVADO (Ctrl+F5): al introducir cantidad se detendrá en Coste.'
+      ? 'Modo COSTE en tiempo real ACTIVADO (Ctrl+F5): al introducir un artículo se detendrá primero en Coste antes de Cantidad.'
       : 'Modo COSTE en tiempo real desactivado.',
     doc.costModeEnabled ? 'success' : 'info'
   );
@@ -1224,13 +1224,21 @@ dom.inpRealtimeCost.addEventListener('keydown', (e) => {
     e.preventDefault();
     const line = doc.lines[doc.activeLineIndex];
     if (line) {
-      line.cost = parseLocaleNumber(dom.inpRealtimeCost.value);
-      line.costModified = true;
+      const nextCost = parseLocaleNumber(dom.inpRealtimeCost.value);
+      line.cost = nextCost;
+      line.costModified = line.costModified || nextCost !== Number(line.originalCost || 0);
       dom.inpRealtimeCost.value = formatMoney(line.cost);
+      const rowCostInp = dom.linesTbody.querySelector(
+        `input[data-row="${doc.activeLineIndex}"][data-field="cost"]`
+      );
+      if (rowCostInp) {
+        rowCostInp.value = formatMoney(line.cost);
+        rowCostInp.classList.toggle('cell-cost-modified', line.costModified);
+      }
       updateRowCalculatedCells(doc.activeLineIndex);
       renderTotalsAndCostBar();
     }
-    focusCell(doc.activeLineIndex, 'price');
+    focusCell(doc.activeLineIndex, 'qty');
   }
 });
 
