@@ -2409,7 +2409,8 @@ export class ModalManager {
             <tr><td><kbd>F11</kbd></td><td><strong>Aparcar / Recuperar</strong> documento en curso</td></tr>
             <tr><td><kbd>F2</kbd></td><td>Buscar y reimprimir documentos recientes</td></tr>
             <tr><td><kbd>F3</kbd> / <kbd>F7</kbd> / <kbd>F8</kbd></td><td>Ir a Cliente / Descuento global rápido / Observaciones rápidas</td></tr>
-            <tr><td><kbd>Ctrl+Supr</kbd></td><td>Eliminar la línea actual</td></tr>
+            <tr><td><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></td><td>Moverse por las líneas y columnas editables de la venta</td></tr>
+            <tr><td><kbd>Supr</kbd></td><td>Eliminar la línea actual</td></tr>
             <tr><td><kbd>F12</kbd></td><td>Configurar conexión con <strong>Odoo (JSON-RPC / JSON-2)</strong>, <strong>FacturaScripts (API v3)</strong> o volver a Modo Demo</td></tr>
             <tr><td><kbd>Esc</kbd></td><td>Cerrar modal actual o cancelar paso</td></tr>
           </tbody>

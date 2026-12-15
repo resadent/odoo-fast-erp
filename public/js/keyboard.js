@@ -57,6 +57,8 @@ export class KeyboardManager {
       e.key === 'Tab' ||
       e.key === 'ArrowUp' ||
       e.key === 'ArrowDown' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight' ||
       e.key === 'Delete' ||
       e.ctrlKey ||
       e.altKey;

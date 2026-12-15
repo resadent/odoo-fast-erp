@@ -256,7 +256,7 @@ function renderLines() {
           </td>
           <td class="num cell-static">${line.code || line.productId ? formatMoney(line.subtotal) : ''}</td>
           <td style="text-align:center">
-            ${line.code || line.productId ? `<button type="button" class="row-del-btn" data-del="${idx}" tabindex="-1" title="Borrar línea (Ctrl+Supr)">✕</button>` : ''}
+            ${line.code || line.productId ? `<button type="button" class="row-del-btn" data-del="${idx}" tabindex="-1" title="Borrar línea (Supr)">✕</button>` : ''}
           </td>
         </tr>
       `;
@@ -401,12 +401,19 @@ function updateActiveProductBanner() {
   `;
 }
 
+function getEditableLineFields() {
+  return doc.costModeEnabled
+    ? ['code', 'description', 'qty', 'cost', 'price', 'discount']
+    : ['code', 'description', 'qty', 'price', 'discount'];
+}
+
 function focusCell(row, field) {
   if (row < 0 || row >= doc.lines.length) return;
   doc.activeLineIndex = row;
   doc.activeField = field;
   const inp = dom.linesTbody.querySelector(`input[data-row="${row}"][data-field="${field}"]`);
   if (inp) {
+    inp.scrollIntoView({ block: 'nearest' });
     inp.focus();
     inp.select();
   }
@@ -463,7 +470,7 @@ async function lookupAndSelectProduct(row, initialQuery = '') {
 async function handleCellKeyDown(e, row, field, inp) {
   const line = doc.lines[row];
 
-  // Navegación entre filas con ↑ y ↓
+  // Navegación entre filas (↑ / ↓) y columnas (← / →)
   if (e.key === 'ArrowDown') {
     e.preventDefault();
     if (row < doc.lines.length - 1) focusCell(row + 1, field);
@@ -473,6 +480,26 @@ async function handleCellKeyDown(e, row, field, inp) {
     e.preventDefault();
     if (row > 0) focusCell(row - 1, field);
     return;
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const fields = getEditableLineFields();
+    const colIdx = fields.indexOf(field);
+    if (colIdx >= 0) {
+      const selStart = inp.selectionStart ?? 0;
+      const selEnd = inp.selectionEnd ?? 0;
+      const len = inp.value.length;
+      const allSelected = selStart === 0 && selEnd === len;
+      if (e.key === 'ArrowLeft' && colIdx > 0 && (allSelected || (selStart === 0 && selEnd === 0))) {
+        e.preventDefault();
+        focusCell(row, fields[colIdx - 1]);
+        return;
+      }
+      if (e.key === 'ArrowRight' && colIdx < fields.length - 1 && (allSelected || (selStart === len && selEnd === len))) {
+        e.preventDefault();
+        focusCell(row, fields[colIdx + 1]);
+        return;
+      }
+    }
   }
 
   // Flujo 100% Intro
@@ -1254,10 +1281,27 @@ keyboard.setGlobalHandler(async (e) => {
     await configOdooFlow();
     return;
   }
-  if (e.ctrlKey && e.key === 'Delete') {
-    e.preventDefault();
-    deleteLine(doc.activeLineIndex);
-    return;
+  if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    const active = document.activeElement;
+    const isLineCell = Boolean(active?.classList?.contains('cell-input'));
+    const isOtherInput = Boolean(active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && !isLineCell);
+    if (!isOtherInput) {
+      e.preventDefault();
+      deleteLine(doc.activeLineIndex);
+      return;
+    }
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const active = document.activeElement;
+    if (!active || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+      e.preventDefault();
+      const targetRow =
+        e.key === 'ArrowDown'
+          ? Math.min(doc.lines.length - 1, doc.activeLineIndex + 1)
+          : Math.max(0, doc.activeLineIndex - 1);
+      focusCell(targetRow, doc.activeField || 'code');
+      return;
+    }
   }
   if (e.key === 'Escape') {
     const hasLines = doc.lines.some((l) => l.productId || l.code);
