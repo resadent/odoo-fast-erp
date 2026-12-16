@@ -30,7 +30,7 @@ function createVirtualTable({ tableWrap, tbody, colCount, rowHeight = 27, oversc
     return Math.max(rowHeight * 4, (tableWrap.clientHeight || 260) - headerH);
   };
 
-  const renderWindow = (force = false) => {
+  const renderWindow = (force = false, scrollTopOverride = null) => {
     if (items.length === 0) {
       if (force || lastStart !== -1 || lastEnd !== -1) {
         tbody.innerHTML = emptyHtml;
@@ -40,7 +40,7 @@ function createVirtualTable({ tableWrap, tbody, colCount, rowHeight = 27, oversc
       return;
     }
 
-    const scrollTop = tableWrap.scrollTop;
+    const scrollTop = scrollTopOverride !== null ? scrollTopOverride : tableWrap.scrollTop;
     const viewport = getBodyViewport();
     const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
     const end = Math.min(items.length, Math.ceil((scrollTop + viewport) / rowHeight) + overscan);
@@ -95,12 +95,17 @@ function createVirtualTable({ tableWrap, tbody, colCount, rowHeight = 27, oversc
       emptyHtml = `<tr><td colspan="${colCount}" style="text-align:center;padding:18px;color:#64748b">${emptyMessage}</td></tr>`;
       lastStart = -1;
       lastEnd = -1;
-      if (items.length === 0 || selectedIdx === 0) {
-        tableWrap.scrollTop = 0;
-      } else {
-        scrollToIndex(selectedIdx);
+      let targetTop = 0;
+      if (items.length > 0 && selectedIdx > 0) {
+        const viewport = getBodyViewport();
+        const maxScroll = Math.max(0, items.length * rowHeight - viewport);
+        targetTop = Math.max(
+          0,
+          Math.min(maxScroll, selectedIdx * rowHeight - Math.floor((viewport - rowHeight) / 2))
+        );
       }
-      renderWindow(true);
+      renderWindow(true, targetTop);
+      tableWrap.scrollTop = targetTop;
     },
     setSelected(prevIdx, nextIdx) {
       selectedIdx = nextIdx;
