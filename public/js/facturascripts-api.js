@@ -951,6 +951,8 @@ export class FacturaScriptsAdapter {
         if (custStr && (!doc || String(doc.codcliente ?? '').trim() !== custStr)) continue;
         rows.push({
           id: `fac-${l.idlinea}`,
+          sourceModel: 'facturaclientes',
+          sourceId: Number(l.idfactura),
           date: doc ? normalizeFsDate(doc.fecha) : '',
           docType: 'Factura',
           docNum: doc?.codigo || `FAC #${l.idfactura}`,
@@ -976,6 +978,8 @@ export class FacturaScriptsAdapter {
         if (custStr && (!doc || String(doc.codcliente ?? '').trim() !== custStr)) continue;
         rows.push({
           id: `alb-${l.idlinea}`,
+          sourceModel: 'albaranclientes',
+          sourceId: Number(l.idalbaran),
           date: doc ? normalizeFsDate(doc.fecha) : '',
           docType: 'Albarán',
           docNum: doc?.codigo || `ALB #${l.idalbaran}`,
@@ -1016,7 +1020,10 @@ export class FacturaScriptsAdapter {
         const doc = headerMap.get(Number(l.idfactura));
         return {
           id: l.idlinea,
+          sourceModel: 'facturaproveedores',
+          sourceId: Number(l.idfactura),
           date: doc ? normalizeFsDate(doc.fecha) : '',
+          docType: 'Factura Compra',
           docNum: doc?.codigo || `FPROV #${l.idfactura}`,
           supplier: doc?.nombre || doc?.codproveedor || '-',
           productId: ref,
@@ -1028,6 +1035,104 @@ export class FacturaScriptsAdapter {
     } catch {
       return [];
     }
+  }
+
+  async getFullDocumentForPreview(row) {
+    if (!row) return null;
+    const endpointMap = {
+      facturaclientes: { header: 'facturaclientes', line: 'lineafacturaclientes', idField: 'idfactura', docType: 'Factura', isPurchase: false },
+      albaranclientes: { header: 'albaranclientes', line: 'lineaalbaranclientes', idField: 'idalbaran', docType: 'Albarán', isPurchase: false },
+      pedidoclientes: { header: 'pedidoclientes', line: 'lineapedidoclientes', idField: 'idpedido', docType: 'Pedido', isPurchase: false },
+      presupuestoclientes: { header: 'presupuestoclientes', line: 'lineapresupuestoclientes', idField: 'idpresupuesto', docType: 'Presupuesto', isPurchase: false },
+      facturaproveedores: { header: 'facturaproveedores', line: 'lineafacturaproveedores', idField: 'idfactura', docType: 'Factura Compra', isPurchase: true },
+      albaranproveedores: { header: 'albaranproveedores', line: 'lineaalbaranproveedores', idField: 'idalbaran', docType: 'Albarán Compra', isPurchase: true },
+    };
+
+    let model = row.sourceModel;
+    if (!model || !endpointMap[model]) {
+      const dt = String(row.docType || '').toLowerCase();
+      if (dt.includes('compra') && dt.includes('albar')) model = 'albaranproveedores';
+      else if (dt.includes('compra') || row.supplier !== undefined) model = 'facturaproveedores';
+      else if (dt.includes('albar')) model = 'albaranclientes';
+      else if (dt.includes('pedido')) model = 'pedidoclientes';
+      else if (dt.includes('presup')) model = 'presupuestoclientes';
+      else model = 'facturaclientes';
+    }
+
+    const cfg = endpointMap[model];
+    let sourceId = Number(row.sourceId || 0);
+    let header = null;
+
+    if (sourceId > 0) {
+      header = await this.request('GET', `${cfg.header}/${sourceId}`).catch(() => null);
+    }
+    if (!header && row.docNum) {
+      const found = await this.request('GET', cfg.header, {
+        query: { 'filter[codigo]': String(row.docNum), limit: 1 },
+      }).catch(() => []);
+      if (Array.isArray(found) && found.length > 0) {
+        header = found[0];
+        sourceId = Number(header[cfg.idField] || 0);
+      }
+    }
+    if (!header && !sourceId) return null;
+
+    const queryFilter = { [`filter[${cfg.idField}]`]: String(sourceId || header[cfg.idField]), 'sort[orden]': 'ASC', limit: 200 };
+    const rawLines = await this.request('GET', cfg.line, { query: queryFilter }).catch(() => []);
+    const lines = (Array.isArray(rawLines) ? rawLines : []).map((l) => {
+      const qty = Number(l.cantidad || 0);
+      const price = Number(l.pvpunitario || 0);
+      const discount = Number(l.dtopor || 0);
+      const subtotal = l.pvptotal !== undefined && l.pvptotal !== null
+        ? Number(l.pvptotal)
+        : +(qty * price * (1 - discount / 100)).toFixed(2);
+      let taxRate = Number(l.iva || 0);
+      if (!taxRate && l.codimpuesto && this.taxByCode?.has(l.codimpuesto)) {
+        taxRate = Number(this.taxByCode.get(l.codimpuesto) || 0);
+      }
+      return {
+        code: l.referencia || '',
+        description: l.descripcion || l.referencia || '',
+        qty,
+        price,
+        discount,
+        taxRate,
+        subtotal,
+      };
+    });
+
+    const netBase = header?.neto !== undefined && header?.neto !== null
+      ? Number(header.neto)
+      : +lines.reduce((acc, l) => acc + l.subtotal, 0).toFixed(2);
+    const totalVat = header?.totaliva !== undefined && header?.totaliva !== null
+      ? Number(header.totaliva)
+      : +lines.reduce((acc, l) => acc + l.subtotal * (l.taxRate / 100), 0).toFixed(2);
+    const grandTotal = header?.total !== undefined && header?.total !== null
+      ? Number(header.total)
+      : +(netBase + totalVat).toFixed(2);
+
+    const stateObj = header?.idestado && this.docStatesById?.get(Number(header.idestado));
+    const partyCode = cfg.isPurchase ? (header?.codproveedor || '') : (header?.codcliente || row.customerId || '');
+    const partyName = cfg.isPurchase
+      ? (header?.nombre || row.supplier || '')
+      : (header?.nombrecliente || row.customerName || '');
+
+    return {
+      ref: header?.codigo || row.docNum || `${cfg.docType} #${sourceId}`,
+      docType: row.docType || cfg.docType,
+      isPurchase: cfg.isPurchase,
+      date: header ? normalizeFsDate(header.fecha) : (row.date || ''),
+      partyLabel: cfg.isPurchase ? 'Proveedor' : 'Cliente',
+      partyCode,
+      partyName,
+      partyVat: header?.cifnif || '',
+      state: stateObj?.nombre || (header?.pagada ? 'Pagada' : ''),
+      notes: header?.observaciones || '',
+      lines,
+      netBase,
+      totalVat,
+      grandTotal,
+    };
   }
 
   async saveDocument(doc, totals, paymentInfo = null) {

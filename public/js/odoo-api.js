@@ -1020,6 +1020,8 @@ export class OdooClient {
       if (lines.length > 0) {
         return lines.map((l) => ({
           id: l.id,
+          sourceModel: 'account.move',
+          sourceId: Array.isArray(l.move_id) ? l.move_id[0] : null,
           date: l.date || '',
           docType: 'Factura',
           docNum: Array.isArray(l.move_id) ? l.move_id[1] : '',
@@ -1044,6 +1046,8 @@ export class OdooClient {
       });
       return sol.map((l) => ({
         id: l.id,
+        sourceModel: 'sale.order',
+        sourceId: Array.isArray(l.order_id) ? l.order_id[0] : null,
         date: (l.create_date || '').slice(0, 10),
         docType: 'Pedido',
         docNum: Array.isArray(l.order_id) ? l.order_id[1] : '',
@@ -1082,6 +1086,9 @@ export class OdooClient {
       );
       return pol.map((l) => ({
         id: l.id,
+        sourceModel: 'purchase.order',
+        sourceId: Array.isArray(l.order_id) ? l.order_id[0] : null,
+        docType: 'Pedido Compra',
         date: (l.date_planned || '').slice(0, 10),
         docNum: Array.isArray(l.order_id) ? l.order_id[1] : '',
         supplier: Array.isArray(l.partner_id) ? l.partner_id[1] : '',
@@ -1104,6 +1111,9 @@ export class OdooClient {
         );
         return aml.map((l) => ({
           id: l.id,
+          sourceModel: 'account.move',
+          sourceId: Array.isArray(l.move_id) ? l.move_id[0] : null,
+          docType: 'Factura Compra',
           date: l.date || '',
           docNum: Array.isArray(l.move_id) ? l.move_id[1] : '',
           supplier: Array.isArray(l.partner_id) ? l.partner_id[1] : '',
@@ -1960,6 +1970,301 @@ export class OdooClient {
     }
 
     return [];
+  }
+
+  async getFullDocumentForPreview(row) {
+    if (!row) return null;
+
+    if (this.isFacturaScripts()) {
+      return this.fs.getFullDocumentForPreview(row);
+    }
+
+    if (this.isDemo()) {
+      const targetNum = String(row.docNum || '').trim();
+      const targetUpper = targetNum.toUpperCase();
+      const targetParts = targetUpper.split('/').filter(Boolean);
+      const saved = this.getDemoSavedDocuments().map((d, i) => this._normalizeLocalSavedDoc(d, i));
+      const allDocs = [...saved, ...DEMO_DOCUMENTS];
+
+      const matchedDoc = allDocs.find((d) => {
+        const ref = String(d.ref || '').trim().toUpperCase();
+        if (!ref || !targetUpper) return false;
+        if (ref === targetUpper) return true;
+        if (targetParts.length >= 2) {
+          const refParts = ref.split('/').filter(Boolean);
+          const sameLast = refParts[refParts.length - 1] === targetParts[targetParts.length - 1];
+          const samePrefix = targetParts.some((p) => p.length >= 2 && isNaN(p) && refParts.includes(p));
+          if (sameLast && samePrefix) return true;
+        }
+        return false;
+      });
+
+      if (matchedDoc) {
+        const prodById = new Map(DEMO_PRODUCTS.map((p) => [p.id, p]));
+        const lines = (matchedDoc.lines || []).map((l) => {
+          const prod = prodById.get(l.productId);
+          const qty = Number(l.qty || 0);
+          const price = Number(l.price || 0);
+          const discount = Number(l.discount || 0);
+          const taxRate = Number(l.taxRate ?? prod?.taxRate ?? 21);
+          const subtotal = l.subtotal !== undefined
+            ? Number(l.subtotal)
+            : +(qty * price * (1 - discount / 100)).toFixed(2);
+          return {
+            code: l.code || prod?.code || String(l.productId || ''),
+            description: l.description || prod?.name || '',
+            qty,
+            price,
+            discount,
+            taxRate,
+            subtotal,
+          };
+        });
+        const netBase = +lines.reduce((acc, l) => acc + l.subtotal, 0).toFixed(2);
+        const totalVat = +lines.reduce((acc, l) => acc + l.subtotal * (l.taxRate / 100), 0).toFixed(2);
+        const grandTotal = matchedDoc.totals?.grandTotal !== undefined
+          ? Number(matchedDoc.totals.grandTotal)
+          : +(netBase + totalVat).toFixed(2);
+        const custObj = DEMO_CUSTOMERS.find((c) => c.id === matchedDoc.customer?.id || c.code === matchedDoc.customer?.code);
+
+        return {
+          ref: matchedDoc.ref,
+          docType: row.docType || matchedDoc.typeLabel || 'Documento',
+          isPurchase: false,
+          date: matchedDoc.date || row.date || '',
+          partyLabel: 'Cliente',
+          partyCode: matchedDoc.customer?.code || custObj?.code || '',
+          partyName: matchedDoc.customer?.name || custObj?.name || row.customerName || '',
+          partyVat: matchedDoc.customer?.vat || custObj?.vat || '',
+          state: matchedDoc.state || '',
+          notes: matchedDoc.notes || '',
+          lines,
+          netBase,
+          totalVat,
+          grandTotal,
+        };
+      }
+
+      const isPurchase = row.supplier !== undefined || String(row.docType || '').toLowerCase().includes('compra');
+      const prodById = new Map(DEMO_PRODUCTS.map((p) => [p.id, p]));
+      const sourceList = isPurchase ? DEMO_PURCHASE_HISTORY : this.demoSalesHistory;
+      const sameDocRows = sourceList.filter((h) => String(h.docNum || '').trim() === targetNum);
+      const effectiveRows = sameDocRows.length > 0 ? sameDocRows : [row];
+
+      const lines = effectiveRows.map((h) => {
+        const prod = prodById.get(h.productId);
+        const qty = Number(h.qty || 0);
+        const price = Number(h.price || 0);
+        const discount = Number(h.discount || 0);
+        const taxRate = Number(prod?.taxRate ?? 21);
+        const subtotal = +(qty * price * (1 - discount / 100)).toFixed(2);
+        return {
+          code: prod?.code || String(h.productId || ''),
+          description: h.productName || prod?.name || `Artículo ${h.productId}`,
+          qty,
+          price,
+          discount,
+          taxRate,
+          subtotal,
+        };
+      });
+      const netBase = +lines.reduce((acc, l) => acc + l.subtotal, 0).toFixed(2);
+      const totalVat = +lines.reduce((acc, l) => acc + l.subtotal * (l.taxRate / 100), 0).toFixed(2);
+      const grandTotal = +(netBase + totalVat).toFixed(2);
+      const custObj = !isPurchase ? DEMO_CUSTOMERS.find((c) => c.id === row.customerId) : null;
+
+      return {
+        ref: targetNum || 'Documento',
+        docType: row.docType || (isPurchase ? 'Factura Compra' : 'Documento'),
+        isPurchase,
+        date: row.date || '',
+        partyLabel: isPurchase ? 'Proveedor' : 'Cliente',
+        partyCode: custObj?.code || '',
+        partyName: isPurchase ? (row.supplier || '-') : (row.customerName || custObj?.name || '-'),
+        partyVat: custObj?.vat || '',
+        state: 'Contabilizado',
+        notes: '',
+        lines,
+        netBase,
+        totalVat,
+        grandTotal,
+      };
+    }
+
+    // Modo Odoo Live
+    const prods = this.cachedProducts || (await this.getProducts().catch(() => []));
+    const byId = new Map(prods.map((p) => [p.id, p]));
+    if (!this.cachedTaxes || this.cachedTaxes.size === 0) {
+      await this.loadTaxes().catch(() => {});
+    }
+
+    let model = row.sourceModel;
+    if (!model) {
+      const dt = String(row.docType || '').toLowerCase();
+      if (dt.includes('pedido') && (dt.includes('compra') || row.supplier !== undefined)) model = 'purchase.order';
+      else if (dt.includes('pedido')) model = 'sale.order';
+      else model = 'account.move';
+    }
+
+    let sourceId = Number(row.sourceId || 0);
+    if (!sourceId && row.docNum) {
+      const found = await this.executeKw(model, 'search_read', [[['name', '=', row.docNum]]], { fields: ['id'], limit: 1 }).catch(() => []);
+      if (Array.isArray(found) && found.length > 0) sourceId = found[0].id;
+    }
+    if (!sourceId) return null;
+
+    if (model === 'account.move') {
+      const recs = await this.executeKw('account.move', 'search_read', [[['id', '=', sourceId]]], {
+        fields: ['name', 'move_type', 'invoice_date', 'date', 'partner_id', 'state', 'amount_untaxed', 'amount_tax', 'amount_total', 'narration'],
+        limit: 1,
+      }).catch(() => []);
+      const hdr = recs?.[0];
+      if (!hdr) return null;
+      const isPurchase = hdr.move_type === 'in_invoice' || hdr.move_type === 'in_refund';
+      const linesRaw = await this.executeKw(
+        'account.move.line',
+        'search_read',
+        [[['move_id', '=', sourceId], ['display_type', '=', 'product']]],
+        { fields: ['product_id', 'name', 'quantity', 'price_unit', 'discount', 'price_subtotal', 'tax_ids'], order: 'sequence asc, id asc' }
+      ).catch(() => []);
+      const lines = (linesRaw || []).map((l) => {
+        const prodId = Array.isArray(l.product_id) ? l.product_id[0] : null;
+        const prod = prodId ? byId.get(prodId) : null;
+        const firstTaxId = Array.isArray(l.tax_ids) && l.tax_ids.length > 0 ? l.tax_ids[0] : null;
+        const taxRate = (firstTaxId && this.cachedTaxes.get(firstTaxId)) ?? prod?.taxRate ?? 21;
+        const qty = Number(l.quantity || 0);
+        const price = Number(l.price_unit || 0);
+        const discount = Number(l.discount || 0);
+        const subtotal = l.price_subtotal !== undefined ? Number(l.price_subtotal) : +(qty * price * (1 - discount / 100)).toFixed(2);
+        return {
+          code: prod?.code || (prodId ? String(prodId) : ''),
+          description: l.name || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate,
+          subtotal,
+        };
+      });
+      return {
+        ref: hdr.name || row.docNum,
+        docType: row.docType || (isPurchase ? 'Factura Compra' : 'Factura'),
+        isPurchase,
+        date: hdr.invoice_date || hdr.date || row.date || '',
+        partyLabel: isPurchase ? 'Proveedor' : 'Cliente',
+        partyCode: '',
+        partyName: Array.isArray(hdr.partner_id) ? hdr.partner_id[1] : (row.customerName || row.supplier || ''),
+        partyVat: '',
+        state: hdr.state === 'posted' ? 'Contabilizada' : hdr.state || '',
+        notes: hdr.narration || '',
+        lines,
+        netBase: Number(hdr.amount_untaxed || 0),
+        totalVat: Number(hdr.amount_tax || 0),
+        grandTotal: Number(hdr.amount_total || 0),
+      };
+    }
+
+    if (model === 'sale.order') {
+      const recs = await this.executeKw('sale.order', 'search_read', [[['id', '=', sourceId]]], {
+        fields: ['name', 'date_order', 'partner_id', 'state', 'amount_untaxed', 'amount_tax', 'amount_total', 'note'],
+        limit: 1,
+      }).catch(() => []);
+      const hdr = recs?.[0];
+      if (!hdr) return null;
+      const linesRaw = await this.executeKw(
+        'sale.order.line',
+        'search_read',
+        [[['order_id', '=', sourceId], ['display_type', '=', false]]],
+        { fields: ['product_id', 'name', 'product_uom_qty', 'price_unit', 'discount', 'price_subtotal', 'tax_id'], order: 'sequence asc, id asc' }
+      ).catch(() => []);
+      const lines = (linesRaw || []).map((l) => {
+        const prodId = Array.isArray(l.product_id) ? l.product_id[0] : null;
+        const prod = prodId ? byId.get(prodId) : null;
+        const firstTaxId = Array.isArray(l.tax_id) && l.tax_id.length > 0 ? l.tax_id[0] : null;
+        const taxRate = (firstTaxId && this.cachedTaxes.get(firstTaxId)) ?? prod?.taxRate ?? 21;
+        const qty = Number(l.product_uom_qty || 0);
+        const price = Number(l.price_unit || 0);
+        const discount = Number(l.discount || 0);
+        const subtotal = l.price_subtotal !== undefined ? Number(l.price_subtotal) : +(qty * price * (1 - discount / 100)).toFixed(2);
+        return {
+          code: prod?.code || (prodId ? String(prodId) : ''),
+          description: l.name || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate,
+          subtotal,
+        };
+      });
+      return {
+        ref: hdr.name || row.docNum,
+        docType: row.docType || 'Pedido',
+        isPurchase: false,
+        date: (hdr.date_order || row.date || '').slice(0, 10),
+        partyLabel: 'Cliente',
+        partyCode: '',
+        partyName: Array.isArray(hdr.partner_id) ? hdr.partner_id[1] : (row.customerName || ''),
+        partyVat: '',
+        state: hdr.state || '',
+        notes: hdr.note || '',
+        lines,
+        netBase: Number(hdr.amount_untaxed || 0),
+        totalVat: Number(hdr.amount_tax || 0),
+        grandTotal: Number(hdr.amount_total || 0),
+      };
+    }
+
+    if (model === 'purchase.order') {
+      const recs = await this.executeKw('purchase.order', 'search_read', [[['id', '=', sourceId]]], {
+        fields: ['name', 'date_order', 'partner_id', 'state', 'amount_untaxed', 'amount_tax', 'amount_total', 'notes'],
+        limit: 1,
+      }).catch(() => []);
+      const hdr = recs?.[0];
+      if (!hdr) return null;
+      const linesRaw = await this.executeKw(
+        'purchase.order.line',
+        'search_read',
+        [[['order_id', '=', sourceId], ['display_type', '=', false]]],
+        { fields: ['product_id', 'name', 'product_qty', 'price_unit', 'discount', 'price_subtotal', 'taxes_id'], order: 'sequence asc, id asc' }
+      ).catch(() => []);
+      const lines = (linesRaw || []).map((l) => {
+        const prodId = Array.isArray(l.product_id) ? l.product_id[0] : null;
+        const prod = prodId ? byId.get(prodId) : null;
+        const firstTaxId = Array.isArray(l.taxes_id) && l.taxes_id.length > 0 ? l.taxes_id[0] : null;
+        const taxRate = (firstTaxId && this.cachedTaxes.get(firstTaxId)) ?? prod?.taxRate ?? 21;
+        const qty = Number(l.product_qty || 0);
+        const price = Number(l.price_unit || 0);
+        const discount = Number(l.discount || 0);
+        const subtotal = l.price_subtotal !== undefined ? Number(l.price_subtotal) : +(qty * price * (1 - discount / 100)).toFixed(2);
+        return {
+          code: prod?.code || (prodId ? String(prodId) : ''),
+          description: l.name || prod?.name || '',
+          qty,
+          price,
+          discount,
+          taxRate,
+          subtotal,
+        };
+      });
+      return {
+        ref: hdr.name || row.docNum,
+        docType: row.docType || 'Pedido Compra',
+        isPurchase: true,
+        date: (hdr.date_order || row.date || '').slice(0, 10),
+        partyLabel: 'Proveedor',
+        partyCode: '',
+        partyName: Array.isArray(hdr.partner_id) ? hdr.partner_id[1] : (row.supplier || ''),
+        partyVat: '',
+        state: hdr.state || '',
+        notes: hdr.notes || '',
+        lines,
+        netBase: Number(hdr.amount_untaxed || 0),
+        totalVat: Number(hdr.amount_tax || 0),
+        grandTotal: Number(hdr.amount_total || 0),
+      };
+    }
+
+    return null;
   }
 }
 

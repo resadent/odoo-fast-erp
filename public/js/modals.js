@@ -1173,10 +1173,12 @@ export class ModalManager {
         footerHtml: `
           <div class="modal-hints">
             <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            ${rows.length > 0 ? '<span><kbd>Ctrl+V</kbd> Ver documento</span>' : ''}
             ${customer && rows.length > 0 ? '<span><kbd>Intro</kbd> Aplicar este precio a la línea</span>' : ''}
             <span><kbd>Esc</kbd> Volver</span>
           </div>
           <div>
+            ${rows.length > 0 ? '<button type="button" class="btn" id="btn-hist-view">Ver doc. (Ctrl+V)</button>' : ''}
             ${customer && rows.length > 0 ? '<button type="button" class="btn btn-primary" id="btn-hist-apply">Aplicar precio (Intro)</button>' : ''}
             <button type="button" class="btn" id="btn-hist-close">Cerrar (Esc)</button>
           </div>
@@ -1200,6 +1202,11 @@ export class ModalManager {
           if (e.key === 'PageUp' && rows.length > 0) {
             e.preventDefault();
             moveSelection(selectedIdx - 12);
+            return true;
+          }
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v' && rows[selectedIdx]) {
+            e.preventDefault();
+            this.openDocumentViewerModal(rows[selectedIdx], product.code || product.referencia || '');
             return true;
           }
           if (e.key === 'Enter' && customer && rows[selectedIdx]) {
@@ -1246,6 +1253,14 @@ export class ModalManager {
         });
         const applyBtn = modal.backdrop.querySelector('#btn-hist-apply');
         if (applyBtn) applyBtn.addEventListener('click', () => done(rows[selectedIdx]));
+      }
+      const btnView = modal.backdrop.querySelector('#btn-hist-view');
+      if (btnView) {
+        btnView.addEventListener('click', () => {
+          if (rows[selectedIdx]) {
+            this.openDocumentViewerModal(rows[selectedIdx], product.code || product.referencia || '');
+          }
+        });
       }
       modal.backdrop.querySelector('#btn-hist-close').addEventListener('click', () => done(null));
     });
@@ -1301,9 +1316,13 @@ export class ModalManager {
         footerHtml: `
           <div class="modal-hints">
             <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            ${rows.length > 0 ? '<span><kbd>Ctrl+V</kbd> Ver documento</span>' : ''}
             <span><kbd>Esc</kbd> Volver a consulta de artículos</span>
           </div>
-          <button type="button" class="btn" id="btn-pch-close">Cerrar (Esc)</button>
+          <div>
+            ${rows.length > 0 ? '<button type="button" class="btn" id="btn-pch-view">Ver doc. (Ctrl+V)</button>' : ''}
+            <button type="button" class="btn" id="btn-pch-close">Cerrar (Esc)</button>
+          </div>
         `,
         onKeyDown: (e) => {
           if (e.key === 'ArrowDown' && rows.length > 0) {
@@ -1324,6 +1343,11 @@ export class ModalManager {
           if (e.key === 'PageUp' && rows.length > 0) {
             e.preventDefault();
             moveSelection(selectedIdx - 12);
+            return true;
+          }
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'v' && rows[selectedIdx]) {
+            e.preventDefault();
+            this.openDocumentViewerModal(rows[selectedIdx], product.code || product.referencia || '');
             return true;
           }
           if (e.key === 'Enter') {
@@ -1356,7 +1380,177 @@ export class ModalManager {
         if (!tr) return;
         moveSelection(Number(tr.dataset.idx));
       });
+      const btnView = modal.backdrop.querySelector('#btn-pch-view');
+      if (btnView) {
+        btnView.addEventListener('click', () => {
+          if (rows[selectedIdx]) {
+            this.openDocumentViewerModal(rows[selectedIdx], product.code || product.referencia || '');
+          }
+        });
+      }
       modal.backdrop.querySelector('#btn-pch-close').addEventListener('click', () => modal.close());
+    });
+  }
+
+  openDocumentViewerModal(historyRow, highlightProductCode = '') {
+    return new Promise((resolve) => {
+      let closed = false;
+      const docTitleNum = historyRow?.docNum || 'Documento';
+      const docTypeLabel = historyRow?.docType || (historyRow?.supplier !== undefined ? 'Compra' : 'Documento');
+      const modal = this.createModal({
+        id: 'doc-viewer',
+        title: `Visor de Documento — ${escHtml(docTypeLabel)} ${escHtml(docTitleNum)}`,
+        size: 'xl',
+        bodyHtml: `
+          <div id="dv-body">
+            <div style="padding:28px;text-align:center;color:var(--text-muted)">
+              Cargando documento completo <strong>${escHtml(docTitleNum)}</strong>…
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Desplazar líneas</span>
+            <span><kbd>Esc</kbd> o <kbd>Intro</kbd> Volver al histórico</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-dv-close">Volver (Esc)</button>
+        `,
+        onKeyDown: (e) => {
+          const wrap = modal.backdrop.querySelector('#dv-lines-wrap');
+          if (wrap) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              wrap.scrollTop += 34;
+              return true;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              wrap.scrollTop -= 34;
+              return true;
+            }
+            if (e.key === 'PageDown') {
+              e.preventDefault();
+              wrap.scrollTop += wrap.clientHeight * 0.8;
+              return true;
+            }
+            if (e.key === 'PageUp') {
+              e.preventDefault();
+              wrap.scrollTop -= wrap.clientHeight * 0.8;
+              return true;
+            }
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            modal.close();
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          closed = true;
+          resolve();
+        },
+      });
+
+      modal.backdrop.querySelector('#btn-dv-close').addEventListener('click', () => modal.close());
+
+      const bodyEl = modal.backdrop.querySelector('#dv-body');
+      const normHighlight = String(highlightProductCode || '').trim().toUpperCase();
+
+      this.odoo
+        .getFullDocumentForPreview(historyRow)
+        .then((doc) => {
+          if (closed) return;
+          if (!doc) {
+            bodyEl.innerHTML = `
+              <div style="padding:24px;text-align:center;color:var(--text-muted)">
+                No se ha podido recuperar el detalle completo de <strong>${escHtml(docTitleNum)}</strong>.
+              </div>
+            `;
+            return;
+          }
+
+          const titleEl = modal.backdrop.querySelector('.modal-title');
+          if (titleEl) {
+            titleEl.textContent = `Documento Completo — ${doc.docType} ${doc.ref}`;
+          }
+
+          const partyDisplay = [doc.partyCode ? `[${doc.partyCode}]` : '', doc.partyName || '-']
+            .filter(Boolean)
+            .join(' ');
+
+          const linesHtml = (doc.lines || []).length > 0
+            ? doc.lines
+                .map((l, idx) => {
+                  const lineCode = String(l.code || '').trim().toUpperCase();
+                  const isHighlighted =
+                    (normHighlight && lineCode === normHighlight) ||
+                    (!normHighlight && historyRow?.productId && lineCode === String(historyRow.productId).trim().toUpperCase());
+                  return `
+                    <tr class="${isHighlighted ? 'is-selected' : ''}" data-dv-idx="${idx}">
+                      <td class="num" style="color:var(--text-muted)">${idx + 1}</td>
+                      <td><strong>${escHtml(l.code || '-')}</strong>${isHighlighted ? ' <span class="badge-tag" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-size:10px;padding:0 4px">★</span>' : ''}</td>
+                      <td>${escHtml(l.description || '')}</td>
+                      <td class="num">${Number(l.qty || 0)}</td>
+                      <td class="num">${formatMoney(l.price || 0)} €</td>
+                      <td class="num">${Number(l.discount || 0)}%</td>
+                      <td class="num">${Number(l.taxRate ?? 21)}%</td>
+                      <td class="num"><strong>${formatMoney(l.subtotal || 0)} €</strong></td>
+                    </tr>
+                  `;
+                })
+                .join('')
+            : `<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--text-muted)">Sin líneas registradas en este documento.</td></tr>`;
+
+          bodyEl.innerHTML = `
+            <div class="product-meta-strip" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:10px">
+              <div><small>${escHtml(doc.docType)}</small><div><strong>${escHtml(doc.ref)}</strong></div></div>
+              <div><small>Fecha</small><div><strong>${escHtml(doc.date || '-')}</strong></div></div>
+              <div><small>${escHtml(doc.partyLabel || 'Cliente')}${doc.partyVat ? ` (${escHtml(doc.partyVat)})` : ''}</small><div><strong>${escHtml(partyDisplay)}</strong></div></div>
+              <div><small>Estado</small><div><strong>${escHtml(doc.state || 'Emitido')}</strong></div></div>
+            </div>
+            <div class="lookup-table-wrap" id="dv-lines-wrap" style="height:290px">
+              <table class="lookup-table">
+                <thead>
+                  <tr>
+                    <th class="num" style="width:42px">#</th>
+                    <th style="width:125px">CÓDIGO</th>
+                    <th>DESCRIPCIÓN</th>
+                    <th class="num" style="width:72px">CANT.</th>
+                    <th class="num" style="width:92px">PRECIO €</th>
+                    <th class="num" style="width:65px">DTO.%</th>
+                    <th class="num" style="width:62px">IVA%</th>
+                    <th class="num" style="width:105px">SUBTOTAL €</th>
+                  </tr>
+                </thead>
+                <tbody id="dv-lines-tbody">${linesHtml}</tbody>
+              </table>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-top:10px;flex-wrap:wrap">
+              <div style="font-size:12px;color:var(--text-muted);flex:1;min-width:220px">
+                ${doc.notes ? `<strong>Observaciones:</strong> ${escHtml(doc.notes)}` : `<span>${(doc.lines || []).length} línea(s) en el documento</span>`}
+              </div>
+              <div style="display:flex;gap:18px;align-items:center;background:var(--bg-subtle,#f8fafc);border:1px solid var(--border,#cbd5e1);border-radius:6px;padding:8px 14px;font-size:13px">
+                <div><span style="color:var(--text-muted)">Base Imp.:</span> <strong>${formatMoney(doc.netBase || 0)} €</strong></div>
+                <div><span style="color:var(--text-muted)">IVA:</span> <strong>${formatMoney(doc.totalVat || 0)} €</strong></div>
+                <div style="font-size:15px"><span style="color:var(--text-muted)">TOTAL:</span> <strong style="color:var(--accent,#1d4ed8)">${formatMoney(doc.grandTotal || 0)} €</strong></div>
+              </div>
+            </div>
+          `;
+
+          const highlightedRow = bodyEl.querySelector('#dv-lines-tbody tr.is-selected');
+          if (highlightedRow) {
+            highlightedRow.scrollIntoView({ block: 'center' });
+          }
+        })
+        .catch((err) => {
+          if (closed) return;
+          bodyEl.innerHTML = `
+            <div style="padding:24px;text-align:center;color:#b91c1c">
+              Error al cargar el documento <strong>${escHtml(docTitleNum)}</strong>: ${escHtml(err?.message || err)}
+            </div>
+          `;
+        });
     });
   }
 
@@ -2428,6 +2622,7 @@ export class ModalManager {
             <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → (Coste) → Cantidad → Precio → Dto → Nueva línea</td></tr>
             <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa <strong>Coste en Tiempo Real</strong> para un artículo (se desactiva automáticamente para el siguiente)</td></tr>
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>
+            <tr><td><kbd>Ctrl+V</kbd> (en Históricos)</td><td>Visualizar el <strong>documento completo</strong> seleccionado (cabecera, líneas y totales)</td></tr>
             <tr><td><kbd>Ctrl+T</kbd></td><td><strong>Cambiar tarifa activa en cualquier momento</strong> (por defecto usa la asignada al cliente)</td></tr>
             <tr><td><kbd>Ctrl+I</kbd></td><td><strong>Copiar líneas de documentos existentes</strong> (filtro por ejercicio, tipo, serie, número, fecha y cliente)</td></tr>
             <tr><td><kbd>F10</kbd></td><td><strong>Cerrar / Cobrar documento</strong> (TPV: Método de cobro · Comercial: Datos doc → Entrega a cuenta → Imprimir)</td></tr>
