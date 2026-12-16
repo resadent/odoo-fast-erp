@@ -525,12 +525,33 @@ function applyProductToLine(row, product) {
   }
 }
 
-async function lookupAndSelectProduct(row, initialQuery = '') {
-  const product = await modals.openProductLookup(initialQuery);
+async function lookupAndSelectProduct(row, initialQuery = '', options = {}) {
+  const product = await modals.openProductLookup(initialQuery, options);
   if (product) {
     applyProductToLine(row, product);
   } else {
-    focusCell(row, 'code');
+    focusCurrentCell();
+  }
+}
+
+async function openProductLookupForActiveLine(typedCode = '') {
+  const row = doc.activeLineIndex;
+  const line = doc.lines[row];
+  const hasLineProduct = Boolean(line && (line.productId != null || line.code));
+  const cleanTyped = String(typedCode || '').trim();
+  const isNewQuery =
+    Boolean(cleanTyped) &&
+    (!hasLineProduct || cleanTyped.toLowerCase() !== String(line.code || '').trim().toLowerCase());
+
+  if (isNewQuery) {
+    await lookupAndSelectProduct(row, cleanTyped);
+  } else if (hasLineProduct) {
+    await lookupAndSelectProduct(row, '', {
+      initialProductId: line.productId ?? null,
+      initialProductCode: line.code || '',
+    });
+  } else {
+    await lookupAndSelectProduct(row, '');
   }
 }
 
@@ -1390,7 +1411,7 @@ keyboard.setGlobalHandler(async (e) => {
     const active = document.activeElement;
     if (active?.classList?.contains('cell-input') || active?.closest?.('#lines-table')) {
       const q = active.dataset?.field === 'code' ? active.value.trim() : '';
-      await lookupAndSelectProduct(doc.activeLineIndex, q);
+      await openProductLookupForActiveLine(q);
     } else {
       const q = active === dom.inpCustomerCode ? dom.inpCustomerCode.value.trim() : '';
       await selectCustomerFlow(q);
@@ -1513,7 +1534,7 @@ document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
     await selectCustomerFlow('');
   } else if (action === 'context-f4') {
     if (document.activeElement === dom.inpCustomerCode) await selectCustomerFlow('');
-    else await lookupAndSelectProduct(doc.activeLineIndex, '');
+    else await openProductLookupForActiveLine('');
   } else if (action === 'toggle-cost') {
     toggleCostMode();
   } else if (action === 'client-product-history') {

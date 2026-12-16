@@ -557,7 +557,7 @@ export class ModalManager {
         if (filtered[selectedIdx]) done(filtered[selectedIdx]);
       });
 
-      applyFilter();
+      applyFilter(true);
       searchInp.focus();
       searchInp.select();
     });
@@ -647,7 +647,7 @@ export class ModalManager {
   }
 
   // 4. CONSULTA DE ARTÍCULOS (F4 en Código — con F4 Búsqueda Avanzada, F5 Hist. Ventas, F6 Hist. Compras)
-  async openProductLookup(initialQuery = '') {
+  async openProductLookup(initialQuery = '', { initialProductId = null, initialProductCode = '' } = {}) {
     let products = await this.odoo.getProducts();
     return new Promise((resolve) => {
       const buildSearchIndex = (list) => {
@@ -741,7 +741,7 @@ export class ModalManager {
         });
       };
 
-      const applyFilter = () => {
+      const applyFilter = (selectInitialProduct = false) => {
         const tokens = normalizeSearchText(query).trim().split(/\s+/).filter(Boolean);
         const advCode = normalizeSearchText(advFilters.code);
         const advDesc = normalizeSearchText(advFilters.desc);
@@ -764,6 +764,15 @@ export class ModalManager {
           return true;
         });
         sortFiltered();
+        if (selectInitialProduct && (initialProductId != null || initialProductCode)) {
+          const targetCode = String(initialProductCode || '').trim().toLowerCase();
+          const matchIdx = filtered.findIndex(
+            (p) =>
+              (initialProductId != null && String(p.id) === String(initialProductId)) ||
+              (targetCode && String(p.code || '').trim().toLowerCase() === targetCode)
+          );
+          if (matchIdx >= 0) selectedIdx = matchIdx;
+        }
         if (selectedIdx >= filtered.length) selectedIdx = Math.max(0, filtered.length - 1);
         if (countLabelEl) {
           countLabelEl.innerHTML = hasFilter
@@ -1083,7 +1092,7 @@ export class ModalManager {
         if (filtered[selectedIdx]) done(filtered[selectedIdx]);
       });
 
-      applyFilter();
+      applyFilter(true);
       searchInp.focus();
       searchInp.select();
     });
