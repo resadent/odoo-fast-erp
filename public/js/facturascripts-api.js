@@ -36,6 +36,11 @@ export class FacturaScriptsAdapter {
 
   resetCaches() {
     this.cachedTarifas = [];
+    this._tarifasLoaded = false;
+    this._tarifasPromise = null;
+    this._gruposLoaded = false;
+    this._gruposPromise = null;
+    this.grupoTarifaByCode = new Map();
     this.cachedDocFormats = [];
     this.docStatesById = new Map();
     this.invoiceEmitStateId = null;
@@ -239,6 +244,7 @@ export class FacturaScriptsAdapter {
     await Promise.allSettled([
       this.loadPaymentMethods(),
       this.loadTarifas(),
+      this.loadGruposClientes(),
       this.loadImpuestos(),
       this.loadAlmacenes(),
       this.loadSeries(),
@@ -288,14 +294,53 @@ export class FacturaScriptsAdapter {
     try {
       const list = await this.request('GET', 'tarifas', { query: { limit: 100 } });
       this.cachedTarifas = Array.isArray(list) ? list : [];
-      this.client.cachedPricelists = this.cachedTarifas.map((t) => ({
-        id: String(t.codtarifa),
-        name: t.nombre || String(t.codtarifa),
-      }));
+      this.client.cachedPricelists = this.cachedTarifas.map((t) => {
+        const code = String(t.codtarifa ?? '').trim();
+        return {
+          id: code,
+          name: (t.nombre && String(t.nombre).trim()) || code,
+        };
+      });
+      this._tarifasLoaded = true;
     } catch {
       this.cachedTarifas = [];
       this.client.cachedPricelists = [];
     }
+  }
+
+  async ensureTarifasLoaded() {
+    if (this._tarifasLoaded) return this.cachedTarifas;
+    if (this._tarifasPromise) return this._tarifasPromise;
+    this._tarifasPromise = this.loadTarifas().finally(() => {
+      this._tarifasPromise = null;
+    });
+    return this._tarifasPromise;
+  }
+
+  async loadGruposClientes() {
+    try {
+      const list = await this.request('GET', 'grupoclientes', { query: { limit: 200 } });
+      this.grupoTarifaByCode.clear();
+      for (const g of Array.isArray(list) ? list : []) {
+        const codGrupo = g?.codgrupo != null ? String(g.codgrupo).trim() : '';
+        const codTarifa = g?.codtarifa != null ? String(g.codtarifa).trim() : '';
+        if (codGrupo && codTarifa) {
+          this.grupoTarifaByCode.set(codGrupo, codTarifa);
+        }
+      }
+      this._gruposLoaded = true;
+    } catch {
+      this.grupoTarifaByCode.clear();
+    }
+  }
+
+  async ensureGruposLoaded() {
+    if (this._gruposLoaded) return this.grupoTarifaByCode;
+    if (this._gruposPromise) return this._gruposPromise;
+    this._gruposPromise = this.loadGruposClientes().finally(() => {
+      this._gruposPromise = null;
+    });
+    return this._gruposPromise;
   }
 
   async loadImpuestos() {
@@ -538,6 +583,8 @@ export class FacturaScriptsAdapter {
     if (this.client._customersPromise && !forceRefresh) return this.client._customersPromise;
 
     this.client._customersPromise = (async () => {
+      await Promise.allSettled([this.ensureTarifasLoaded(), this.ensureGruposLoaded()]);
+
       const [raw, contacts] = await Promise.all([
         this.fetchAll('clientes', { 'sort[nombre]': 'ASC' }, 'codcliente', 1000),
         this.fetchAll('contactos', {}, 'idcontacto', 1000).catch(() => []),
@@ -571,7 +618,11 @@ export class FacturaScriptsAdapter {
             (c.idcontactoenv && contactById.get(Number(c.idcontactoenv))) ||
             contactByCliente.get(String(c.codcliente)) ||
             null;
-          const tariffId = c.codtarifa != null && String(c.codtarifa).trim() !== '' ? String(c.codtarifa) : null;
+          const directTariff =
+            c.codtarifa != null && String(c.codtarifa).trim() !== '' ? String(c.codtarifa).trim() : null;
+          const groupCode =
+            c.codgrupo != null && String(c.codgrupo).trim() !== '' ? String(c.codgrupo).trim() : null;
+          const tariffId = directTariff || (groupCode ? this.grupoTarifaByCode.get(groupCode) || null : null);
 
           return {
             id: c.codcliente,
@@ -587,7 +638,7 @@ export class FacturaScriptsAdapter {
             phone: c.telefono1 || c.telefono2 || ct?.telefono1 || ct?.telefono2 || '',
             email: c.email || ct?.email || '',
             pricelistId: tariffId,
-            pricelistName: (tariffId && tarifaNames.get(tariffId)) || tariffId || 'Tarifa General',
+            pricelistName: (tariffId && tarifaNames.get(tariffId)) || tariffId || 'Sin tarifa (PVP base)',
             discount: 0,
             earlyPayDiscount: 0,
             paymentTerm: (c.codpago && payNames.get(c.codpago)) || c.codpago || 'Contado',
@@ -691,6 +742,8 @@ export class FacturaScriptsAdapter {
     if (this.client._productsPromise && !forceRefresh) return this.client._productsPromise;
 
     this.client._productsPromise = (async () => {
+      await this.ensureTarifasLoaded();
+
       const [productsRaw, variantsRaw, prodTarifasRaw] = await Promise.all([
         this.fetchAll('productos', { 'sort[referencia]': 'ASC' }, 'idproducto', 1000),
         this.fetchAll('variantes', {}, 'idvariante', 1000).catch(() => []),
@@ -708,7 +761,7 @@ export class FacturaScriptsAdapter {
       const ptByRef = new Map();
       const ptByProdId = new Map();
       for (const pt of Array.isArray(prodTarifasRaw) ? prodTarifasRaw : []) {
-        const tarCode = pt?.codtarifa != null ? String(pt.codtarifa) : '';
+        const tarCode = pt?.codtarifa != null ? String(pt.codtarifa).trim() : '';
         if (!tarCode) continue;
         const refKey = String(pt.referencia || '').trim();
         if (refKey) {
@@ -723,7 +776,10 @@ export class FacturaScriptsAdapter {
       }
 
       const tarifaNameById = new Map(
-        this.cachedTarifas.map((t) => [String(t.codtarifa), t.nombre || String(t.codtarifa)])
+        this.cachedTarifas.map((t) => {
+          const code = String(t.codtarifa ?? '').trim();
+          return [code, (t.nombre && String(t.nombre).trim()) || code];
+        })
       );
 
       const mapped = [];
@@ -764,7 +820,7 @@ export class FacturaScriptsAdapter {
 
           if (this.cachedTarifas.length > 0) {
             for (const t of this.cachedTarifas) {
-              const tarCode = String(t.codtarifa);
+              const tarCode = String(t.codtarifa ?? '').trim();
               seenTarIds.add(tarCode);
               const pt = refPtMap?.get(tarCode) || pidPtMap?.get(tarCode);
               tariffs.push(pt ? buildPtEntry(tarCode, pt) : this.computeTariffPrice(t, basePrice, cost));

@@ -716,7 +716,7 @@ async function selectCustomerFlow(initialQuery = '') {
 function applyCustomerToDoc(customer) {
   doc.customer = { ...customer };
   doc.pricelistId = customer.pricelistId ?? null;
-  doc.pricelistName = customer.pricelistName || 'Tarifa General';
+  doc.pricelistName = customer.pricelistName || 'Sin tarifa (PVP base)';
   doc.pricelistOverridden = false;
   doc.globalDiscount = customer.discount || 0;
   doc.earlyPayDiscount = customer.earlyPayDiscount || 0;
@@ -729,7 +729,12 @@ function applyCustomerToDoc(customer) {
 // CAMBIAR TARIFA ACTIVA DEL DOCUMENTO (Ctrl + T)
 async function changeTariffFlow() {
   if (!doc) return;
-  let tariffs = odoo.getPricelists();
+  let tariffs = [];
+  try {
+    tariffs = await odoo.ensurePricelistsLoaded();
+  } catch {
+    tariffs = odoo.getPricelists();
+  }
   if (!odoo.isDemo() && (!odoo.cachedPricelists || odoo.cachedPricelists.length === 0) && !odoo.cachedProducts) {
     try {
       await odoo.getProducts();
@@ -1574,7 +1579,10 @@ async function bootstrap() {
   await odoo.initConfig();
   updateConnectionBadge();
   if (!odoo.isDemo()) {
-    odoo.authenticate().then(() => updateConnectionBadge()).catch(() => {});
+    try {
+      await odoo.authenticate();
+      updateConnectionBadge();
+    } catch {}
   }
   // Inicializamos en segundo plano con Fra. S. y mostramos el selector "Elija un documento"
   await initNewDocument(DOC_TYPES[1], false);

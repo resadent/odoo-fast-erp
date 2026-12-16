@@ -629,6 +629,18 @@ export class OdooClient {
     return DEMO_PAYMENT_METHODS;
   }
 
+  async ensurePricelistsLoaded() {
+    if (this.isDemo()) return this.getPricelists();
+    if (this.isFacturaScripts()) {
+      await this.fs.ensureTarifasLoaded();
+      return this.getPricelists();
+    }
+    if (!this.cachedPricelists || this.cachedPricelists.length === 0) {
+      await this.loadOdooPricelists();
+    }
+    return this.getPricelists();
+  }
+
   getPricelists() {
     if (this.isDemo()) {
       const sample = DEMO_PRODUCTS[0]?.tariffs || [];
