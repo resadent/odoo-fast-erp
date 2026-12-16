@@ -984,8 +984,20 @@ export class OdooClient {
 
   async getProductSalesHistory(productId, customerId = null) {
     if (this.isDemo()) {
+      const targetProd = String(productId ?? '').trim();
+      const targetCust = customerId != null ? String(customerId).trim() : null;
       return this.demoSalesHistory
-        .filter((h) => h.productId === productId && (customerId ? h.customerId === customerId : true))
+        .filter((h) => {
+          const prodMatch =
+            String(h.productId ?? '').trim() === targetProd ||
+            String(h.productCode ?? '').trim().toLowerCase() === targetProd.toLowerCase();
+          if (!prodMatch) return false;
+          if (!targetCust) return true;
+          return (
+            String(h.customerId ?? '').trim() === targetCust ||
+            String(h.customerCode ?? '').trim() === targetCust
+          );
+        })
         .sort((a, b) => b.date.localeCompare(a.date));
     }
     if (this.isFacturaScripts()) {

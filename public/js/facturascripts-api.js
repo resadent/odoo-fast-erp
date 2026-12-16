@@ -913,36 +913,48 @@ export class FacturaScriptsAdapter {
   async getProductSalesHistory(productId, customerId = null) {
     const ref = String(productId || '').trim();
     if (!ref) return [];
+    const custStr = customerId != null && String(customerId).trim() !== '' ? String(customerId).trim() : null;
 
-    try {
-      const [lines, headers] = await Promise.all([
-        this.request('GET', 'lineafacturaclientes', {
-          query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 60 },
-        }),
-        this.request(
-          'GET',
-          'facturaclientes',
-          customerId
-            ? { query: { 'filter[codcliente]': customerId, 'sort[idfactura]': 'DESC', limit: 100 } }
-            : { query: { 'sort[idfactura]': 'DESC', limit: 100 } }
-        ).catch(() => []),
-      ]);
+    const [facLinesRes, facHeadersRes, albLinesRes, albHeadersRes] = await Promise.allSettled([
+      this.request('GET', 'lineafacturaclientes', {
+        query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 500 },
+      }),
+      this.request(
+        'GET',
+        'facturaclientes',
+        custStr
+          ? { query: { 'filter[codcliente]': custStr, 'sort[idfactura]': 'DESC', limit: 200 } }
+          : { query: { 'sort[idfactura]': 'DESC', limit: 200 } }
+      ),
+      this.request('GET', 'lineaalbaranclientes', {
+        query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 500 },
+      }),
+      this.request(
+        'GET',
+        'albaranclientes',
+        custStr
+          ? { query: { 'filter[codcliente]': custStr, 'sort[idalbaran]': 'DESC', limit: 200 } }
+          : { query: { 'sort[idalbaran]': 'DESC', limit: 200 } }
+      ),
+    ]);
 
+    const rows = [];
+
+    if (facLinesRes.status === 'fulfilled' && Array.isArray(facLinesRes.value)) {
       const headerMap = new Map();
-      for (const h of Array.isArray(headers) ? headers : []) {
+      const headers = facHeadersRes.status === 'fulfilled' && Array.isArray(facHeadersRes.value) ? facHeadersRes.value : [];
+      for (const h of headers) {
         headerMap.set(Number(h.idfactura), h);
       }
-
-      const rows = [];
-      for (const l of Array.isArray(lines) ? lines : []) {
+      for (const l of facLinesRes.value) {
         const doc = headerMap.get(Number(l.idfactura));
-        if (customerId && !doc) continue;
+        if (custStr && (!doc || String(doc.codcliente ?? '').trim() !== custStr)) continue;
         rows.push({
-          id: l.idlinea,
+          id: `fac-${l.idlinea}`,
           date: doc ? normalizeFsDate(doc.fecha) : '',
           docType: 'Factura',
           docNum: doc?.codigo || `FAC #${l.idfactura}`,
-          customerId: doc?.codcliente || customerId || null,
+          customerId: doc?.codcliente || custStr || null,
           customerName: doc?.nombrecliente || '',
           productId: ref,
           productName: l.descripcion || ref,
@@ -951,40 +963,23 @@ export class FacturaScriptsAdapter {
           discount: Number(l.dtopor || 0),
         });
       }
+    }
 
-      if (rows.length > 0) return rows.slice(0, 40);
-    } catch {}
-
-    // Respaldo: líneas de albaranes
-    try {
-      const [albLines, albHeaders] = await Promise.all([
-        this.request('GET', 'lineaalbaranclientes', {
-          query: { 'filter[referencia]': ref, 'sort[idlinea]': 'DESC', limit: 60 },
-        }),
-        this.request(
-          'GET',
-          'albaranclientes',
-          customerId
-            ? { query: { 'filter[codcliente]': customerId, 'sort[idalbaran]': 'DESC', limit: 100 } }
-            : { query: { 'sort[idalbaran]': 'DESC', limit: 100 } }
-        ).catch(() => []),
-      ]);
-
+    if (albLinesRes.status === 'fulfilled' && Array.isArray(albLinesRes.value)) {
       const headerMap = new Map();
-      for (const h of Array.isArray(albHeaders) ? albHeaders : []) {
+      const headers = albHeadersRes.status === 'fulfilled' && Array.isArray(albHeadersRes.value) ? albHeadersRes.value : [];
+      for (const h of headers) {
         headerMap.set(Number(h.idalbaran), h);
       }
-
-      const rows = [];
-      for (const l of Array.isArray(albLines) ? albLines : []) {
+      for (const l of albLinesRes.value) {
         const doc = headerMap.get(Number(l.idalbaran));
-        if (customerId && !doc) continue;
+        if (custStr && (!doc || String(doc.codcliente ?? '').trim() !== custStr)) continue;
         rows.push({
-          id: l.idlinea,
+          id: `alb-${l.idlinea}`,
           date: doc ? normalizeFsDate(doc.fecha) : '',
           docType: 'Albarán',
           docNum: doc?.codigo || `ALB #${l.idalbaran}`,
-          customerId: doc?.codcliente || customerId || null,
+          customerId: doc?.codcliente || custStr || null,
           customerName: doc?.nombrecliente || '',
           productId: ref,
           productName: l.descripcion || ref,
@@ -993,10 +988,9 @@ export class FacturaScriptsAdapter {
           discount: Number(l.dtopor || 0),
         });
       }
-      return rows.slice(0, 40);
-    } catch {
-      return [];
     }
+
+    return rows.sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 40);
   }
 
   async getProductPurchaseHistory(productId) {

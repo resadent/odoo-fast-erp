@@ -651,7 +651,7 @@ export class ModalManager {
     });
   }
 
-  // 4. CONSULTA DE ARTÍCULOS (F4 en Código — con F4 Búsqueda Avanzada, F5 Hist. Ventas, F6 Hist. Compras)
+  // 4. CONSULTA DE ARTÍCULOS (F4 en Código — con F4 Búsqueda Avanzada, Ctrl+H Hist. Ventas, F6 Hist. Compras)
   async openProductLookup(initialQuery = '', { initialProductId = null, initialProductCode = '' } = {}) {
     let products = await this.odoo.getProducts();
     return new Promise((resolve) => {
@@ -933,11 +933,11 @@ export class ModalManager {
         size: 'xl',
         bodyHtml: `
           <div class="lookup-toolbar">
-            <input type="text" id="prod-search-inp" class="lookup-search" value="${escHtml(initialQuery)}" placeholder="Buscar por cualquier parte del nombre, código o EAN... (F4 Avanz. · F5 Ventas · F6 Compras)" />
+            <input type="text" id="prod-search-inp" class="lookup-search" value="${escHtml(initialQuery)}" placeholder="Buscar por cualquier parte del nombre, código o EAN... (F4 Avanz. · Ctrl+H Ventas · F6 Compras)" />
             <span id="prod-count-label" style="font-size:11.5px;color:#64748b;white-space:nowrap"><strong>${products.length}</strong> arts.</span>
             <button type="button" class="btn" id="btn-prod-refresh" title="Recargar artículos desde Odoo" style="padding:4px 8px;font-size:12px">↻</button>
             <button type="button" class="btn" id="btn-prod-adv">Búsq. Avanz. <kbd>F4</kbd></button>
-            <button type="button" class="btn" id="btn-prod-hventas">Hist. Ventas <kbd>F5</kbd></button>
+            <button type="button" class="btn" id="btn-prod-hventas">Hist. Ventas <kbd>Ctrl+H</kbd></button>
             <button type="button" class="btn" id="btn-prod-hcompras">Hist. Compras <kbd>F6</kbd></button>
           </div>
           <div class="lookup-table-wrap">
@@ -961,7 +961,7 @@ export class ModalManager {
             <span><kbd>↑</kbd><kbd>↓</kbd> Navegar</span>
             <span><kbd>Intro</kbd> Seleccionar</span>
             <span><kbd>F4</kbd> Búsqueda avanzada</span>
-            <span><kbd>F5</kbd> Hist. Ventas</span>
+            <span><kbd>Ctrl+H</kbd> Hist. Ventas</span>
             <span><kbd>F6</kbd> Hist. Compras</span>
             <span><kbd>Esc</kbd> Cerrar</span>
           </div>
@@ -996,7 +996,7 @@ export class ModalManager {
             openAdvancedSearch();
             return true;
           }
-          if (e.key === 'F5' && !e.ctrlKey) {
+          if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'h') {
             e.preventDefault();
             const p = filtered[selectedIdx];
             if (p) this.openProductSalesHistory(p, null, () => searchInp.focus());
@@ -1103,9 +1103,10 @@ export class ModalManager {
     });
   }
 
-  // 5. HISTÓRICO DE VENTAS (F5 global o Ctrl+H filtrado por cliente + artículo)
+  // 5. HISTÓRICO DE VENTAS (Ctrl+H en Artículos o Ctrl+H en línea filtrado por cliente + artículo)
   async openProductSalesHistory(product, customer = null, onAfterClose = null) {
-    const rows = await this.odoo.getProductSalesHistory(product.id, customer ? customer.id : null);
+    const custKey = customer ? (customer.codcliente ?? customer.id ?? customer.code) : null;
+    const rows = await this.odoo.getProductSalesHistory(product.id, custKey);
     return new Promise((resolve) => {
       let selectedIdx = 0;
       let resolved = false;
@@ -2423,7 +2424,7 @@ export class ModalManager {
             <tr><td><kbd>F4</kbd> (en Cliente)</td><td>Abrir <strong>Consulta de Clientes</strong> con ficha resumen y estado del cliente</td></tr>
             <tr><td><kbd>F4</kbd> (en Código)</td><td>Abrir <strong>Consulta de Artículos</strong> (costes, stock, tarifas)</td></tr>
             <tr><td><kbd>F4</kbd> (dentro de Artículos)</td><td>Abrir <strong>Búsqueda Avanzada</strong> por código, descripción, familia, proveedor y stock</td></tr>
-            <tr><td><kbd>F5</kbd> / <kbd>F6</kbd> (en Artículos)</td><td>Ver <strong>Histórico de Ventas</strong> / <strong>Histórico de Compras</strong> del artículo</td></tr>
+            <tr><td><kbd>Ctrl+H</kbd> / <kbd>F6</kbd> (en Artículos)</td><td>Ver <strong>Histórico de Ventas</strong> / <strong>Histórico de Compras</strong> del artículo</td></tr>
             <tr><td><kbd>Intro ↵</kbd></td><td>Avanza campo por campo: Cliente → Serie → Fecha → Código → (Coste) → Cantidad → Precio → Dto → Nueva línea</td></tr>
             <tr><td><kbd>Ctrl+F5</kbd></td><td>Activa <strong>Coste en Tiempo Real</strong> para un artículo (se desactiva automáticamente para el siguiente)</td></tr>
             <tr><td><kbd>Ctrl+H</kbd></td><td><strong>Histórico de ventas del artículo para el cliente actual</strong> (pulsa Intro para aplicar ese precio)</td></tr>

@@ -803,12 +803,12 @@ async function openClientArticleHistoryFlow() {
     showToast('Primero selecciona un cliente (F3 / F4).', 'warn');
     return;
   }
-  if (!line || !line.productId) {
+  if (!line || (!line.productId && !line.code)) {
     showToast('Sitúate sobre una línea con artículo para consultar su histórico (Ctrl+H).', 'warn');
     return;
   }
   const pickedHist = await modals.openProductSalesHistory(
-    { id: line.productId, code: line.code, name: line.description },
+    { id: line.productId ?? line.code, code: line.code, name: line.description },
     doc.customer
   );
   if (pickedHist) {
