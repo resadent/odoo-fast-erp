@@ -275,16 +275,21 @@ export class FacturaScriptsAdapter {
       this.client.cachedPaymentMethods = fps
         .filter((fp) => fp.activa === undefined || toBool(fp.activa))
         .map((fp, idx) => {
+          const normLabel = String(`${fp.codpago || ''} ${fp.descripcion || ''}`)
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
           const isCredit =
             Number(fp.plazovencimiento || 0) > 0 ||
-            /cred|pend|pagar|giro|recib/i.test(`${fp.codpago} ${fp.descripcion || ''}`);
+            /cred|pend|pagar|giro|recib|efectos|aplaz/i.test(normLabel) ||
+            String(fp.codpago || '').toUpperCase() === 'FP2';
           return {
             id: fp.codpago,
             codpago: fp.codpago,
             code: fp.codpago || String(idx).padStart(3, '0'),
             name: fp.descripcion || fp.codpago,
             type: isCredit ? 'credit' : 'cash',
-            pagado: toBool(fp.pagado),
+            pagado: isCredit ? false : toBool(fp.pagado),
           };
         });
     }
@@ -1223,9 +1228,16 @@ export class FacturaScriptsAdapter {
     const isInvoice = doc.type.id === 'invoice' || doc.type.id === 'simplified';
     const shouldAutoEmit = isInvoice && this.client.config.fsAutoEmitInvoice !== false;
     if (isInvoice) {
+      const methodNorm = String(`${paymentInfo?.method?.codpago || ''} ${paymentInfo?.method?.name || ''}`)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const isCreditPay =
+        paymentInfo?.method?.type === 'credit' ||
+        /cred|pend/i.test(methodNorm);
       const isPaid =
         paymentInfo &&
-        paymentInfo.method?.type !== 'credit' &&
+        !isCreditPay &&
         Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01;
       form.pagada = isPaid ? 1 : 0;
       // No enviar idestado en crearFacturaCliente: FacturaScripts rechaza añadir líneas si el estado no es editable.
@@ -1843,6 +1855,31 @@ export class FacturaScriptsAdapter {
     return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
   }
 
+  async updateCustomerReceipt(receipt, updates = {}) {
+    const isPaid = updates.paid !== undefined ? Boolean(updates.paid) : Boolean(receipt.paid);
+    const form = {
+      pagado: isPaid ? 1 : 0,
+      fechapago: isPaid ? (updates.paidDate || receipt.paidDate || new Date().toISOString().slice(0, 10)) : '',
+    };
+    if (updates.amount !== undefined && Number(updates.amount) > 0) {
+      form.importe = Number(updates.amount).toFixed(2);
+    }
+    if (updates.codpago !== undefined) form.codpago = updates.codpago;
+    if (updates.notes !== undefined) form.observaciones = updates.notes;
+    const res = await this.request('PUT', `reciboclientes/${encodeURIComponent(receipt.id)}`, { form });
+    this.client.customerStatusCache?.clear();
+    return res?.data || res;
+  }
+
+  async deleteCustomerReceipt(receipt, mode = 'delete') {
+    if (mode === 'revert') {
+      return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
+    }
+    const res = await this.request('DELETE', `reciboclientes/${encodeURIComponent(receipt.id)}`);
+    this.client.customerStatusCache?.clear();
+    return res;
+  }
+
   async getSupplierReceipts() {
     const [receipts, suppliers, payMethods] = await Promise.all([
       this.request('GET', 'reciboproveedores', { query: { 'sort[idrecibo]': 'DESC', limit: 300 } }).catch(() => []),
@@ -1916,5 +1953,30 @@ export class FacturaScriptsAdapter {
 
     this.client.cachedSuppliers = null;
     return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
+  }
+
+  async updateSupplierReceipt(receipt, updates = {}) {
+    const isPaid = updates.paid !== undefined ? Boolean(updates.paid) : Boolean(receipt.paid);
+    const form = {
+      pagado: isPaid ? 1 : 0,
+      fechapago: isPaid ? (updates.paidDate || receipt.paidDate || new Date().toISOString().slice(0, 10)) : '',
+    };
+    if (updates.amount !== undefined && Number(updates.amount) > 0) {
+      form.importe = Number(updates.amount).toFixed(2);
+    }
+    if (updates.codpago !== undefined) form.codpago = updates.codpago;
+    if (updates.notes !== undefined) form.observaciones = updates.notes;
+    const res = await this.request('PUT', `reciboproveedores/${encodeURIComponent(receipt.id)}`, { form });
+    this.client.cachedSuppliers = null;
+    return res?.data || res;
+  }
+
+  async deleteSupplierReceipt(receipt, mode = 'delete') {
+    if (mode === 'revert') {
+      return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
+    }
+    const res = await this.request('DELETE', `reciboproveedores/${encodeURIComponent(receipt.id)}`);
+    this.client.cachedSuppliers = null;
+    return res;
   }
 }

@@ -17,6 +17,16 @@ function norm(str) {
     .toLowerCase();
 }
 
+function isCreditMethod(methodOrCode, name = '') {
+  if (methodOrCode && typeof methodOrCode === 'object') {
+    if (methodOrCode.type === 'credit') return true;
+    const label = norm(`${methodOrCode.codpago || methodOrCode.code || ''} ${methodOrCode.name || ''}`);
+    return /cred|pend/i.test(label) || String(methodOrCode.codpago || '').toUpperCase() === 'FP2';
+  }
+  const label = norm(`${methodOrCode || ''} ${name || ''}`);
+  return /cred|pend/i.test(label) || String(methodOrCode || '').toUpperCase() === 'FP2';
+}
+
 function applyColumnSort(items, sortState, columns) {
   if (!sortState?.key || !columns[sortState.key]) return items;
   const col = columns[sortState.key];
@@ -1374,8 +1384,8 @@ export class ModuleManager {
                               <td style="text-align:right;white-space:nowrap">
                                 <button type="button" class="btn" data-view-idx="${idx}" title="Ver documento completo" style="padding:3px 7px;font-size:11px;margin-right:4px">👁 Doc.</button>
                                 ${r.paid
-                                  ? `<span class="mod-badge paid">${paidLabel} ${esc(r.paidDate || '')}</span>`
-                                  : `<button type="button" class="btn btn-primary" data-pay-idx="${idx}" style="padding:3px 10px;font-size:11.5px">${actionLabel}</button>`}
+                                  ? `<span class="mod-badge paid" style="margin-right:4px">${paidLabel} ${esc(r.paidDate || '')}</span><button type="button" class="btn" data-edit-idx="${idx}" title="Modificar ${isPay ? 'pago' : 'cobro'}" style="padding:3px 7px;font-size:11px;margin-right:3px">✎</button><button type="button" class="btn" data-del-idx="${idx}" title="Anular o eliminar ${isPay ? 'pago' : 'cobro'}" style="padding:3px 7px;font-size:11px;color:#b91c1c">🗑</button>`
+                                  : `<button type="button" class="btn btn-primary" data-pay-idx="${idx}" style="padding:3px 10px;font-size:11.5px;margin-right:3px">${actionLabel}</button><button type="button" class="btn" data-edit-idx="${idx}" title="Modificar recibo" style="padding:3px 7px;font-size:11px">✎</button>`}
                               </td>
                             </tr>
                           `;
@@ -1430,6 +1440,32 @@ export class ModuleManager {
           }
           return;
         }
+        const editBtn = e.target.closest('[data-edit-idx]');
+        if (editBtn) {
+          const item = list[Number(editBtn.dataset.editIdx)];
+          if (item) {
+            this._openEditReceiptModal(kind, item, async () => {
+              receipts = isPay
+                ? await this.odoo.getSupplierReceipts().catch(() => receipts)
+                : await this.odoo.getCustomerReceipts().catch(() => receipts);
+              draw();
+            });
+          }
+          return;
+        }
+        const delBtn = e.target.closest('[data-del-idx]');
+        if (delBtn) {
+          const item = list[Number(delBtn.dataset.delIdx)];
+          if (item) {
+            this._openDeleteReceiptModal(kind, item, async () => {
+              receipts = isPay
+                ? await this.odoo.getSupplierReceipts().catch(() => receipts)
+                : await this.odoo.getCustomerReceipts().catch(() => receipts);
+              draw();
+            });
+          }
+          return;
+        }
         const btn = e.target.closest('[data-pay-idx]');
         if (!btn) return;
         const item = list[Number(btn.dataset.payIdx)];
@@ -1457,15 +1493,18 @@ export class ModuleManager {
     const methods = this.odoo.getPaymentMethods() || [];
     const curCode = String(receipt.codpago || '').toUpperCase();
     const curName = norm(receipt.paymentMethod || '');
+    const defaultNonCreditIdx = methods.findIndex((m) => !isCreditMethod(m));
+    const preferredIdx = methods.findIndex((m) => {
+      if (isCreditMethod(m)) return false;
+      const mCode = String(m.codpago || m.code || m.id || '').toUpperCase();
+      return (curCode && mCode === curCode) || (curName && norm(m.name || '') === curName);
+    });
+    const selIdx = preferredIdx >= 0 ? preferredIdx : (defaultNonCreditIdx >= 0 ? defaultNonCreditIdx : 0);
 
     const methodOptionsHtml = methods
       .map((m, idx) => {
         const mCode = m.codpago || m.code || m.id;
-        const isSel =
-          (curCode && String(mCode).toUpperCase() === curCode) ||
-          (curName && norm(m.name || '') === curName) ||
-          (!curCode && idx === 0);
-        return `<option value="${esc(mCode)}" data-name="${esc(m.name)}" ${isSel ? 'selected' : ''}>${esc(m.name)}${m.codpago ? ` (${esc(m.codpago)})` : ''}</option>`;
+        return `<option value="${esc(mCode)}" data-name="${esc(m.name)}" data-credit="${isCreditMethod(m) ? '1' : '0'}" ${idx === selIdx ? 'selected' : ''}>${esc(m.name)}${m.codpago ? ` (${esc(m.codpago)})` : ''}</option>`;
       })
       .join('');
 
@@ -1537,6 +1576,8 @@ export class ModuleManager {
     const btnConfirm = modal.backdrop.querySelector('#rp-confirm');
 
     const updateStatus = () => {
+      const opt = selMethod.options[selMethod.selectedIndex];
+      const chosenIsCredit = opt?.dataset?.credit === '1' || isCreditMethod(selMethod.value, opt?.dataset?.name || '');
       const val = +parseLocaleNumber(inpAmount.value).toFixed(2);
       if (!Number.isFinite(val) || val <= 0) {
         statusBox.style.background = '#fee2e2';
@@ -1547,6 +1588,13 @@ export class ModuleManager {
         return;
       }
       btnConfirm.disabled = false;
+      if (chosenIsCredit) {
+        statusBox.style.background = '#fef3c7';
+        statusBox.style.color = '#92400e';
+        statusBox.style.borderColor = '#fcd34d';
+        statusBox.textContent = 'Forma de pago Crédito: el recibo se mantendrá como PENDIENTE (no liquidado).';
+        return;
+      }
       if (val < pendingAmt - 0.005) {
         const rem = +(pendingAmt - val).toFixed(2);
         statusBox.style.background = '#fef3c7';
@@ -1579,6 +1627,7 @@ export class ModuleManager {
       submitting = true;
       btnConfirm.disabled = true;
       const opt = selMethod.options[selMethod.selectedIndex];
+      const chosenIsCredit = opt?.dataset?.credit === '1' || isCreditMethod(selMethod.value, opt?.dataset?.name || '');
       const paymentInfo = {
         codpago: selMethod.value || '',
         paymentMethod: opt?.dataset?.name || opt?.textContent || selMethod.value || '',
@@ -1587,6 +1636,15 @@ export class ModuleManager {
         notes: inpNotes.value.trim(),
       };
       try {
+        if (chosenIsCredit) {
+          const upd = { ...paymentInfo, paid: false, paidDate: '' };
+          if (isPay) await this.odoo.updateSupplierReceipt(receipt, upd);
+          else await this.odoo.updateCustomerReceipt(receipt, upd);
+          this.showToast(`Recibo mantenido como PENDIENTE (${paymentInfo.paymentMethod})`, 'warn');
+          modal.close();
+          if (onCompleted) await onCompleted();
+          return;
+        }
         const res = isPay
           ? await this.odoo.markSupplierReceiptPaid(receipt, paymentInfo)
           : await this.odoo.markCustomerReceiptPaid(receipt, paymentInfo);
@@ -1603,6 +1661,7 @@ export class ModuleManager {
       }
     };
 
+    selMethod.addEventListener('change', updateStatus);
     inpAmount.addEventListener('input', updateStatus);
     modal.backdrop.querySelector('#rp-cancel').addEventListener('click', () => modal.close());
     btnConfirm.addEventListener('click', confirmPayment);
@@ -1611,6 +1670,174 @@ export class ModuleManager {
     requestAnimationFrame(() => {
       inpAmount.focus();
       inpAmount.select();
+    });
+  }
+
+  _openEditReceiptModal(kind, receipt, onCompleted) {
+    const isPay = kind === 'payments';
+    const verb = isPay ? 'Pago' : 'Cobro';
+    const paidLabel = isPay ? 'Pagado' : 'Cobrado';
+    const partyName = isPay ? receipt.supplierName : receipt.customerName;
+    const methods = this.odoo.getPaymentMethods() || [];
+    const curCode = String(receipt.codpago || '').toUpperCase();
+    const curName = norm(receipt.paymentMethod || '');
+
+    const methodOptionsHtml = methods
+      .map((m, idx) => {
+        const mCode = m.codpago || m.code || m.id;
+        const isSel =
+          (curCode && String(mCode).toUpperCase() === curCode) ||
+          (curName && norm(m.name || '') === curName) ||
+          (!curCode && !curName && idx === 0);
+        return `<option value="${esc(mCode)}" data-name="${esc(m.name)}" data-credit="${isCreditMethod(m) ? '1' : '0'}" ${isSel ? 'selected' : ''}>${esc(m.name)}${m.codpago ? ` (${esc(m.codpago)})` : ''}</option>`;
+      })
+      .join('');
+
+    const modal = this.modals.createModal({
+      id: `edit-receipt-${kind}`,
+      title: `Modificar ${verb} — ${esc(receipt.code)}`,
+      size: 'md',
+      bodyHtml: `
+        <div class="product-meta-strip" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">
+          <div><small>${isPay ? 'Proveedor' : 'Cliente'}</small><div><strong>${esc(partyName || '-')}</strong></div></div>
+          <div><small>Documento</small><div><strong>${esc(receipt.docRef || '-')}</strong></div></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="login-form-row">
+            <div class="login-field">
+              <label for="er-status">Estado</label>
+              <select id="er-status" style="height:36px;border:1px solid var(--slate-300);border-radius:6px;padding:0 8px;font-weight:700">
+                <option value="1" ${receipt.paid ? 'selected' : ''}>${paidLabel}</option>
+                <option value="0" ${!receipt.paid ? 'selected' : ''}>Pendiente</option>
+              </select>
+            </div>
+            <div class="login-field">
+              <label for="er-amount">Importe (€)</label>
+              <input type="text" id="er-amount" value="${formatMoney(receipt.amount || 0)}" style="text-align:right;font-weight:800" />
+            </div>
+          </div>
+          <div class="login-form-row">
+            <div class="login-field">
+              <label for="er-method">Método de ${verb.toLowerCase()}</label>
+              <select id="er-method" style="height:36px;border:1px solid var(--slate-300);border-radius:6px;padding:0 8px;font-weight:600">
+                ${methodOptionsHtml || '<option value="CONT" data-name="Contado">Contado</option>'}
+              </select>
+            </div>
+            <div class="login-field">
+              <label for="er-date">Fecha de ${verb.toLowerCase()}</label>
+              <input type="date" id="er-date" value="${esc(receipt.paidDate || new Date().toISOString().slice(0, 10))}" />
+            </div>
+          </div>
+          <div class="login-field">
+            <label for="er-notes">Observaciones</label>
+            <input type="text" id="er-notes" value="${esc(receipt.notes || '')}" placeholder="Observaciones del recibo…" />
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <div class="modal-hints"><span>Si eliges Crédito pasará automáticamente a Pendiente</span></div>
+        <div>
+          <button type="button" class="btn" id="er-cancel">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="er-save">Guardar cambios</button>
+        </div>
+      `,
+    });
+
+    const selStatus = modal.backdrop.querySelector('#er-status');
+    const selMethod = modal.backdrop.querySelector('#er-method');
+    const inpAmount = modal.backdrop.querySelector('#er-amount');
+    const inpDate = modal.backdrop.querySelector('#er-date');
+    const inpNotes = modal.backdrop.querySelector('#er-notes');
+
+    selMethod.addEventListener('change', () => {
+      const opt = selMethod.options[selMethod.selectedIndex];
+      if (opt?.dataset?.credit === '1' || isCreditMethod(selMethod.value, opt?.dataset?.name || '')) {
+        selStatus.value = '0';
+      }
+    });
+
+    modal.backdrop.querySelector('#er-cancel').addEventListener('click', () => modal.close());
+    modal.backdrop.querySelector('#er-save').addEventListener('click', async () => {
+      const amt = +parseLocaleNumber(inpAmount.value).toFixed(2);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        this.showToast('El importe debe ser mayor que 0.', 'warn');
+        inpAmount.focus();
+        return;
+      }
+      const opt = selMethod.options[selMethod.selectedIndex];
+      const chosenIsCredit = opt?.dataset?.credit === '1' || isCreditMethod(selMethod.value, opt?.dataset?.name || '');
+      const nextPaid = chosenIsCredit ? false : selStatus.value === '1';
+      const updates = {
+        paid: nextPaid,
+        amount: amt,
+        codpago: selMethod.value || '',
+        paymentMethod: opt?.dataset?.name || opt?.textContent || selMethod.value || '',
+        paidDate: nextPaid ? (inpDate.value || new Date().toISOString().slice(0, 10)) : '',
+        notes: inpNotes.value.trim(),
+      };
+      try {
+        if (isPay) await this.odoo.updateSupplierReceipt(receipt, updates);
+        else await this.odoo.updateCustomerReceipt(receipt, updates);
+        this.showToast(`${verb} modificado correctamente`, 'success');
+        modal.close();
+        if (onCompleted) await onCompleted();
+      } catch (err) {
+        this.showToast(`Error modificando: ${err?.message || err}`, 'error');
+      }
+    });
+  }
+
+  _openDeleteReceiptModal(kind, receipt, onCompleted) {
+    const isPay = kind === 'payments';
+    const verb = isPay ? 'pago' : 'cobro';
+    const partyName = isPay ? receipt.supplierName : receipt.customerName;
+
+    const modal = this.modals.createModal({
+      id: `delete-receipt-${kind}`,
+      title: `Anular o Eliminar ${isPay ? 'Pago' : 'Cobro'} — ${esc(receipt.code)}`,
+      size: 'md',
+      bodyHtml: `
+        <div style="font-size:13.5px;line-height:1.5">
+          <p style="margin:0 0 10px 0">
+            Recibo <strong>${esc(receipt.code)}</strong> de <strong>${esc(partyName || '-')}</strong> por <strong>${formatMoney(receipt.amount || 0)} €</strong>.
+          </p>
+          <p style="margin:0;color:var(--slate-600,#475569)">
+            Elige si quieres <strong>anular el ${verb}</strong> (el recibo volverá a quedar como <em>Pendiente</em>) o <strong>eliminar el recibo definitivamente</strong>.
+          </p>
+        </div>
+      `,
+      footerHtml: `
+        <div class="modal-hints"><span><kbd>Esc</kbd> Cancelar</span></div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn" id="dr-cancel">Cancelar</button>
+          <button type="button" class="btn" id="dr-revert" style="border-color:#f59e0b;color:#92400e;font-weight:700">↩ Volver a Pendiente</button>
+          <button type="button" class="btn" id="dr-delete" style="background:#dc2626;border-color:#dc2626;color:#fff;font-weight:700">🗑 Eliminar recibo</button>
+        </div>
+      `,
+    });
+
+    modal.backdrop.querySelector('#dr-cancel').addEventListener('click', () => modal.close());
+    modal.backdrop.querySelector('#dr-revert').addEventListener('click', async () => {
+      try {
+        if (isPay) await this.odoo.deleteSupplierReceipt(receipt, 'revert');
+        else await this.odoo.deleteCustomerReceipt(receipt, 'revert');
+        this.showToast(`${isPay ? 'Pago' : 'Cobro'} anulado: el recibo vuelve a Pendiente`, 'warn');
+        modal.close();
+        if (onCompleted) await onCompleted();
+      } catch (err) {
+        this.showToast(`Error anulando: ${err?.message || err}`, 'error');
+      }
+    });
+    modal.backdrop.querySelector('#dr-delete').addEventListener('click', async () => {
+      try {
+        if (isPay) await this.odoo.deleteSupplierReceipt(receipt, 'delete');
+        else await this.odoo.deleteCustomerReceipt(receipt, 'delete');
+        this.showToast(`Recibo ${receipt.code} eliminado correctamente`, 'success');
+        modal.close();
+        if (onCompleted) await onCompleted();
+      } catch (err) {
+        this.showToast(`Error eliminando: ${err?.message || err}`, 'error');
+      }
     });
   }
 }

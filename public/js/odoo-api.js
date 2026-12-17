@@ -2748,6 +2748,57 @@ export class OdooClient {
     return { ok: true };
   }
 
+  async updateCustomerReceipt(receipt, updates = {}) {
+    if (this.isDemo()) {
+      const item = this.demoCustomerReceipts.find((r) => String(r.id) === String(receipt.id));
+      if (item) {
+        const wasPaid = Boolean(item.paid);
+        const prevAmt = Number(item.amount || 0);
+        const nextPaid = updates.paid !== undefined ? Boolean(updates.paid) : wasPaid;
+        const nextAmt = updates.amount !== undefined && Number(updates.amount) > 0 ? +Number(updates.amount).toFixed(2) : prevAmt;
+        item.paid = nextPaid;
+        item.amount = nextAmt;
+        item.paidDate = nextPaid ? (updates.paidDate || item.paidDate || new Date().toISOString().slice(0, 10)) : '';
+        if (updates.paymentMethod !== undefined) item.paymentMethod = updates.paymentMethod;
+        if (updates.codpago !== undefined) item.codpago = updates.codpago;
+        if (updates.notes !== undefined) item.notes = updates.notes;
+
+        const cust = this.demoCustomers.find((c) => String(c.code) === String(item.customerCode));
+        if (cust) {
+          const prevPaidDelta = wasPaid ? prevAmt : 0;
+          const nextPaidDelta = nextPaid ? nextAmt : 0;
+          cust.balance = Math.max(0, +(Number(cust.balance || 0) + prevPaidDelta - nextPaidDelta).toFixed(2));
+        }
+      }
+      return item;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.updateCustomerReceipt(receipt, updates);
+    }
+    return { ok: true };
+  }
+
+  async deleteCustomerReceipt(receipt, mode = 'delete') {
+    if (this.isDemo()) {
+      if (mode === 'revert') {
+        return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
+      }
+      const idx = this.demoCustomerReceipts.findIndex((r) => String(r.id) === String(receipt.id));
+      if (idx >= 0) {
+        const [removed] = this.demoCustomerReceipts.splice(idx, 1);
+        if (removed.paid) {
+          const cust = this.demoCustomers.find((c) => String(c.code) === String(removed.customerCode));
+          if (cust) cust.balance = +(Number(cust.balance || 0) + Number(removed.amount || 0)).toFixed(2);
+        }
+      }
+      return { ok: true };
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.deleteCustomerReceipt(receipt, mode);
+    }
+    return { ok: true };
+  }
+
   async getSupplierReceipts() {
     if (this.isDemo()) {
       return [...this.demoSupplierReceipts].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -2818,6 +2869,57 @@ export class OdooClient {
     }
     if (this.isFacturaScripts()) {
       return this.fs.markSupplierReceiptPaid(receipt, paymentInfo);
+    }
+    return { ok: true };
+  }
+
+  async updateSupplierReceipt(receipt, updates = {}) {
+    if (this.isDemo()) {
+      const item = this.demoSupplierReceipts.find((r) => String(r.id) === String(receipt.id));
+      if (item) {
+        const wasPaid = Boolean(item.paid);
+        const prevAmt = Number(item.amount || 0);
+        const nextPaid = updates.paid !== undefined ? Boolean(updates.paid) : wasPaid;
+        const nextAmt = updates.amount !== undefined && Number(updates.amount) > 0 ? +Number(updates.amount).toFixed(2) : prevAmt;
+        item.paid = nextPaid;
+        item.amount = nextAmt;
+        item.paidDate = nextPaid ? (updates.paidDate || item.paidDate || new Date().toISOString().slice(0, 10)) : '';
+        if (updates.paymentMethod !== undefined) item.paymentMethod = updates.paymentMethod;
+        if (updates.codpago !== undefined) item.codpago = updates.codpago;
+        if (updates.notes !== undefined) item.notes = updates.notes;
+
+        const sup = this.demoSuppliers.find((s) => String(s.code) === String(item.supplierCode));
+        if (sup) {
+          const prevPaidDelta = wasPaid ? prevAmt : 0;
+          const nextPaidDelta = nextPaid ? nextAmt : 0;
+          sup.balance = Math.max(0, +(Number(sup.balance || 0) + prevPaidDelta - nextPaidDelta).toFixed(2));
+        }
+      }
+      return item;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.updateSupplierReceipt(receipt, updates);
+    }
+    return { ok: true };
+  }
+
+  async deleteSupplierReceipt(receipt, mode = 'delete') {
+    if (this.isDemo()) {
+      if (mode === 'revert') {
+        return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
+      }
+      const idx = this.demoSupplierReceipts.findIndex((r) => String(r.id) === String(receipt.id));
+      if (idx >= 0) {
+        const [removed] = this.demoSupplierReceipts.splice(idx, 1);
+        if (removed.paid) {
+          const sup = this.demoSuppliers.find((s) => String(s.code) === String(removed.supplierCode));
+          if (sup) sup.balance = +(Number(sup.balance || 0) + Number(removed.amount || 0)).toFixed(2);
+        }
+      }
+      return { ok: true };
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.deleteSupplierReceipt(receipt, mode);
     }
     return { ok: true };
   }
