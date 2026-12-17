@@ -1227,18 +1227,29 @@ export class FacturaScriptsAdapter {
 
     const isInvoice = doc.type.id === 'invoice' || doc.type.id === 'simplified';
     const shouldAutoEmit = isInvoice && this.client.config.fsAutoEmitInvoice !== false;
+    let isPaid = false;
     if (isInvoice) {
-      const methodNorm = String(`${paymentInfo?.method?.codpago || ''} ${paymentInfo?.method?.name || ''}`)
+      const resolvedMethod =
+        paymentInfo?.method ||
+        (this.client.cachedPaymentMethods || []).find((m) => String(m.codpago || '').toUpperCase() === String(payCode || '').toUpperCase()) ||
+        null;
+      const methodNorm = String(`${resolvedMethod?.codpago || payCode || ''} ${resolvedMethod?.name || doc.paymentTerm || ''}`)
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
       const isCreditPay =
-        paymentInfo?.method?.type === 'credit' ||
-        /cred|pend/i.test(methodNorm);
-      const isPaid =
-        paymentInfo &&
+        resolvedMethod?.type === 'credit' ||
+        /cred|pend/i.test(methodNorm) ||
+        String(payCode || '').toUpperCase() === 'FP2';
+      const isContadoPay =
         !isCreditPay &&
-        Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01;
+        (String(payCode || '').toUpperCase() === 'CONT' ||
+          /contado|efectivo/i.test(methodNorm) ||
+          Boolean(resolvedMethod?.pagado));
+      isPaid =
+        !isCreditPay &&
+        (isContadoPay ||
+          (Boolean(paymentInfo) && Number(paymentInfo.delivered || 0) >= totals.grandTotal - 0.01));
       form.pagada = isPaid ? 1 : 0;
       // No enviar idestado en crearFacturaCliente: FacturaScripts rechaza añadir líneas si el estado no es editable.
       // La emisión (Boceto -> Emitida) se realiza justo tras crear el documento.
@@ -1266,6 +1277,22 @@ export class FacturaScriptsAdapter {
       } catch (emitErr) {
         console.warn('Factura creada en FacturaScripts; aviso al cambiar a Emitida:', emitErr);
       }
+    }
+
+    if (isInvoice && isPaid && docId) {
+      try {
+        const recs = await this.request('GET', 'reciboclientes', {
+          query: { 'filter[idfactura]': docId, limit: 20 },
+        }).catch(() => []);
+        const payDate = doc.date || new Date().toISOString().slice(0, 10);
+        for (const r of Array.isArray(recs) ? recs : []) {
+          if (!toBool(r.pagado)) {
+            await this.request('PUT', `reciboclientes/${encodeURIComponent(r.idrecibo)}`, {
+              form: { pagado: 1, fechapago: payDate, codpago: payCode || r.codpago || 'CONT' },
+            }).catch(() => {});
+          }
+        }
+      } catch {}
     }
 
     const stateName = isInvoice
