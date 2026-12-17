@@ -1732,6 +1732,9 @@ kbd {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 10px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 2px;
 }
 
 .login-user-tile {

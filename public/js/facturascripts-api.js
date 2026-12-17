@@ -1497,14 +1497,11 @@ export class FacturaScriptsAdapter {
 
   async getUsers() {
     try {
-      const [usersRes, agentsRes] = await Promise.allSettled([
-        this.request('GET', 'users', { query: { limit: 100 } }),
-        this.request('GET', 'agentes', { query: { limit: 100 } }),
-      ]);
+      const users = await this.request('GET', 'users', { query: { limit: 100 } });
       const list = [];
       const seen = new Set();
-      if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value)) {
-        for (const u of usersRes.value) {
+      if (Array.isArray(users)) {
+        for (const u of users) {
           if (u.enabled === false) continue;
           const nick = String(u.nick || '').trim();
           if (!nick || seen.has(nick.toLowerCase())) continue;
@@ -1513,22 +1510,6 @@ export class FacturaScriptsAdapter {
             username: nick,
             name: nick,
             role: u.admin ? 'Administrador FS' : 'Usuario FS',
-            pin: '',
-            source: 'facturascripts',
-          });
-        }
-      }
-      if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
-        for (const a of agentsRes.value) {
-          if (a.debaja) continue;
-          const name = String(a.nombre || '').trim();
-          const uname = name || String(a.codagente || '').trim();
-          if (!uname || seen.has(uname.toLowerCase())) continue;
-          seen.add(uname.toLowerCase());
-          list.push({
-            username: uname,
-            name: name || uname,
-            role: 'Agente FS',
             pin: '',
             source: 'facturascripts',
           });
