@@ -1550,30 +1550,39 @@ export class FacturaScriptsAdapter {
       return this.client.cachedSuppliers;
     }
     const [provs, contacts, payMethods, subcuentas] = await Promise.all([
-      this.getAllPaginated('proveedores'),
-      this.getAllPaginated('contactos').catch(() => []),
-      this.getAllPaginated('formapagos').catch(() => []),
-      this.request('GET', 'subcuentas', { query: { 'filter[codcuenta]': '400', limit: 1000 } }).catch(() => []),
+      this.fetchAll('proveedores', { 'sort[nombre]': 'ASC' }, 'codproveedor', 1000),
+      this.fetchAll('contactos', {}, 'idcontacto', 1000).catch(() => []),
+      this.fetchAll('formapagos', {}, 'codpago', 500).catch(() => []),
+      this.fetchAll('subcuentas', { 'filter[codcuenta]': '400' }, 'idsubcuenta', 1000).catch(() => []),
     ]);
 
     const contactById = new Map();
-    for (const ct of contacts) contactById.set(Number(ct.idcontacto), ct);
+    const contactByProv = new Map();
+    for (const ct of Array.isArray(contacts) ? contacts : []) {
+      if (ct.idcontacto !== undefined && ct.idcontacto !== null) {
+        contactById.set(Number(ct.idcontacto), ct);
+      }
+      if (ct.codproveedor !== undefined && ct.codproveedor !== null && String(ct.codproveedor).trim() !== '') {
+        const pk = String(ct.codproveedor);
+        if (!contactByProv.has(pk)) contactByProv.set(pk, ct);
+      }
+    }
     const payNames = new Map();
-    for (const pm of payMethods) payNames.set(pm.codpago, pm.descripcion || pm.codpago);
+    for (const pm of Array.isArray(payMethods) ? payMethods : []) {
+      payNames.set(pm.codpago, pm.descripcion || pm.codpago);
+    }
     const subByCode = new Map();
     for (const sc of Array.isArray(subcuentas) ? subcuentas : []) {
       const code = String(sc.codsubcuenta || '').trim();
       if (!code) continue;
-      // Keep latest exercise or sum
       const prev = subByCode.get(code) || 0;
-      // Supplier balance owed is negative saldo in PGC (haber - debe)
       subByCode.set(code, +(prev + (Number(sc.haber || 0) - Number(sc.debe || 0))).toFixed(2));
     }
 
-    this.client.cachedSuppliers = provs
-      .filter((p) => !p.debaja)
+    this.client.cachedSuppliers = (Array.isArray(provs) ? provs : [])
+      .filter((p) => !toBool(p.debaja))
       .map((p) => {
-        const ct = contactById.get(Number(p.idcontacto)) || null;
+        const ct = contactById.get(Number(p.idcontacto)) || contactByProv.get(String(p.codproveedor)) || null;
         const codSub = String(p.codsubcuenta || '').trim();
         return {
           id: p.codproveedor,
@@ -1763,7 +1772,7 @@ export class FacturaScriptsAdapter {
     const [receipts, customers, payMethods] = await Promise.all([
       this.request('GET', 'reciboclientes', { query: { 'sort[idrecibo]': 'DESC', limit: 300 } }).catch(() => []),
       this.client.cachedCustomers ? Promise.resolve(this.client.cachedCustomers) : this.getCustomers().catch(() => []),
-      this.getAllPaginated('formapagos').catch(() => []),
+      this.fetchAll('formapagos', {}, 'codpago', 500).catch(() => []),
     ]);
     const custMap = new Map((customers || []).map((c) => [String(c.codcliente || c.code), c.name]));
     const payMap = new Map((payMethods || []).map((p) => [p.codpago, p.descripcion || p.codpago]));
@@ -1797,7 +1806,7 @@ export class FacturaScriptsAdapter {
     const [receipts, suppliers, payMethods] = await Promise.all([
       this.request('GET', 'reciboproveedores', { query: { 'sort[idrecibo]': 'DESC', limit: 300 } }).catch(() => []),
       this.client.cachedSuppliers ? Promise.resolve(this.client.cachedSuppliers) : this.getSuppliers().catch(() => []),
-      this.getAllPaginated('formapagos').catch(() => []),
+      this.fetchAll('formapagos', {}, 'codpago', 500).catch(() => []),
     ]);
     const supMap = new Map((suppliers || []).map((s) => [String(s.codproveedor || s.code), s.name]));
     const payMap = new Map((payMethods || []).map((p) => [p.codpago, p.descripcion || p.codpago]));
