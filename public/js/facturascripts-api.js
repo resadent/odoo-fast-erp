@@ -1855,6 +1855,72 @@ export class FacturaScriptsAdapter {
     return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
   }
 
+  async _reconcileInvoiceReceipts(isPurchase, receipt) {
+    const idfactura = Number(receipt?.idfactura || receipt?.sourceId || 0);
+    if (!idfactura) return;
+    const invEp = isPurchase ? 'facturaproveedores' : 'facturaclientes';
+    const recEp = isPurchase ? 'reciboproveedores' : 'reciboclientes';
+    const partyKey = isPurchase ? 'codproveedor' : 'codcliente';
+    const partyVal = isPurchase ? (receipt.supplierCode || '') : (receipt.customerCode || '');
+
+    try {
+      const [inv, allRecs] = await Promise.all([
+        this.request('GET', `${invEp}/${idfactura}`).catch(() => null),
+        this.request('GET', recEp, { query: { 'filter[idfactura]': idfactura, limit: 100 } }).catch(() => []),
+      ]);
+      if (!inv || inv.total === undefined || inv.total === null) return;
+
+      const invoiceTotal = +Number(inv.total || 0).toFixed(2);
+      const recs = Array.isArray(allRecs) ? allRecs : [];
+      const paidRecs = recs.filter((r) => toBool(r.pagado));
+      const unpaidRecs = recs.filter((r) => !toBool(r.pagado));
+      const paidSum = +paidRecs.reduce((s, r) => s + Number(r.importe || 0), 0).toFixed(2);
+      const neededUnpaid = +Math.max(0, invoiceTotal - paidSum).toFixed(2);
+
+      if (unpaidRecs.length > 0) {
+        if (neededUnpaid <= 0.005) {
+          for (const u of unpaidRecs) {
+            await this.request('DELETE', `${recEp}/${encodeURIComponent(u.idrecibo)}`).catch(() => {});
+          }
+        } else {
+          // Consolidar en el primer recibo pendiente con el importe real restante de la factura
+          const primary = unpaidRecs[0];
+          const form = {
+            importe: neededUnpaid.toFixed(2),
+            pagado: 0,
+            fechapago: '',
+          };
+          if (paidSum <= 0.005) {
+            form.observaciones = '';
+          }
+          await this.request('PUT', `${recEp}/${encodeURIComponent(primary.idrecibo)}`, { form });
+          for (let i = 1; i < unpaidRecs.length; i++) {
+            await this.request('DELETE', `${recEp}/${encodeURIComponent(unpaidRecs[i].idrecibo)}`).catch(() => {});
+          }
+        }
+      } else if (neededUnpaid > 0.005) {
+        // Si se borraron todos los recibos, regenerar el recibo pendiente por el importe total restante
+        const today = new Date().toISOString().slice(0, 10);
+        const newForm = {
+          [partyKey]: inv[partyKey] || partyVal,
+          idfactura,
+          codigofactura: inv.codigo || receipt.docRef || '',
+          idempresa: inv.idempresa || receipt.idempresa || 1,
+          coddivisa: inv.coddivisa || receipt.coddivisa || 'EUR',
+          codpago: inv.codpago || receipt.codpago || 'CONT',
+          fecha: inv.fecha ? normalizeFsDate(inv.fecha) : today,
+          vencimiento: receipt.dueDate || today,
+          importe: neededUnpaid.toFixed(2),
+          pagado: 0,
+          numero: paidRecs.length + 1,
+        };
+        await this.request('POST', recEp, { form: newForm });
+      }
+    } catch (err) {
+      console.warn('Aviso al cuadrar recibos con total de factura:', err);
+    }
+  }
+
   async updateCustomerReceipt(receipt, updates = {}) {
     const isPaid = updates.paid !== undefined ? Boolean(updates.paid) : Boolean(receipt.paid);
     const form = {
@@ -1867,6 +1933,7 @@ export class FacturaScriptsAdapter {
     if (updates.codpago !== undefined) form.codpago = updates.codpago;
     if (updates.notes !== undefined) form.observaciones = updates.notes;
     const res = await this.request('PUT', `reciboclientes/${encodeURIComponent(receipt.id)}`, { form });
+    await this._reconcileInvoiceReceipts(false, receipt);
     this.client.customerStatusCache?.clear();
     return res?.data || res;
   }
@@ -1876,6 +1943,7 @@ export class FacturaScriptsAdapter {
       return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
     }
     const res = await this.request('DELETE', `reciboclientes/${encodeURIComponent(receipt.id)}`);
+    await this._reconcileInvoiceReceipts(false, receipt);
     this.client.customerStatusCache?.clear();
     return res;
   }
@@ -1967,6 +2035,7 @@ export class FacturaScriptsAdapter {
     if (updates.codpago !== undefined) form.codpago = updates.codpago;
     if (updates.notes !== undefined) form.observaciones = updates.notes;
     const res = await this.request('PUT', `reciboproveedores/${encodeURIComponent(receipt.id)}`, { form });
+    await this._reconcileInvoiceReceipts(true, receipt);
     this.client.cachedSuppliers = null;
     return res?.data || res;
   }
@@ -1976,6 +2045,7 @@ export class FacturaScriptsAdapter {
       return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
     }
     const res = await this.request('DELETE', `reciboproveedores/${encodeURIComponent(receipt.id)}`);
+    await this._reconcileInvoiceReceipts(true, receipt);
     this.client.cachedSuppliers = null;
     return res;
   }

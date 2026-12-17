@@ -2778,10 +2778,30 @@ export class OdooClient {
     return { ok: true };
   }
 
+  _reconcileDemoReceipts(isPurchase, docRef, restoredAmount = 0) {
+    if (!docRef) return;
+    const list = isPurchase ? this.demoSupplierReceipts : this.demoCustomerReceipts;
+    const unpaid = list.filter((r) => !r.paid && String(r.docRef || '') === String(docRef));
+    if (unpaid.length > 0) {
+      const primary = unpaid[0];
+      let total = +Number(primary.amount || 0);
+      for (let i = 1; i < unpaid.length; i++) {
+        total += Number(unpaid[i].amount || 0);
+        const dupIdx = list.indexOf(unpaid[i]);
+        if (dupIdx >= 0) list.splice(dupIdx, 1);
+      }
+      primary.amount = +(total + Number(restoredAmount || 0)).toFixed(2);
+      const hasAnyPaid = list.some((r) => r.paid && String(r.docRef || '') === String(docRef));
+      if (!hasAnyPaid) primary.notes = '';
+    }
+  }
+
   async deleteCustomerReceipt(receipt, mode = 'delete') {
     if (this.isDemo()) {
       if (mode === 'revert') {
-        return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
+        const res = await this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
+        this._reconcileDemoReceipts(false, receipt.docRef, 0);
+        return res;
       }
       const idx = this.demoCustomerReceipts.findIndex((r) => String(r.id) === String(receipt.id));
       if (idx >= 0) {
@@ -2789,6 +2809,7 @@ export class OdooClient {
         if (removed.paid) {
           const cust = this.demoCustomers.find((c) => String(c.code) === String(removed.customerCode));
           if (cust) cust.balance = +(Number(cust.balance || 0) + Number(removed.amount || 0)).toFixed(2);
+          this._reconcileDemoReceipts(false, removed.docRef, Number(removed.amount || 0));
         }
       }
       return { ok: true };
@@ -2906,7 +2927,9 @@ export class OdooClient {
   async deleteSupplierReceipt(receipt, mode = 'delete') {
     if (this.isDemo()) {
       if (mode === 'revert') {
-        return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
+        const res = await this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
+        this._reconcileDemoReceipts(true, receipt.docRef, 0);
+        return res;
       }
       const idx = this.demoSupplierReceipts.findIndex((r) => String(r.id) === String(receipt.id));
       if (idx >= 0) {
@@ -2914,6 +2937,7 @@ export class OdooClient {
         if (removed.paid) {
           const sup = this.demoSuppliers.find((s) => String(s.code) === String(removed.supplierCode));
           if (sup) sup.balance = +(Number(sup.balance || 0) + Number(removed.amount || 0)).toFixed(2);
+          this._reconcileDemoReceipts(true, removed.docRef, Number(removed.amount || 0));
         }
       }
       return { ok: true };
