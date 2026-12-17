@@ -1779,6 +1779,13 @@ export class FacturaScriptsAdapter {
 
     return (Array.isArray(receipts) ? receipts : []).map((r) => ({
       id: r.idrecibo,
+      idfactura: r.idfactura || null,
+      idempresa: r.idempresa || 1,
+      coddivisa: r.coddivisa || 'EUR',
+      numero: Number(r.numero || 1),
+      sourceModel: 'facturaclientes',
+      sourceId: Number(r.idfactura || 0),
+      docNum: r.codigofactura || '',
       code: r.codigofactura ? `${r.codigofactura} #${r.numero || 1}` : `REC #${r.idrecibo}`,
       docRef: r.codigofactura || `FAC #${r.idfactura || ''}`,
       customerCode: r.codcliente || '',
@@ -1790,16 +1797,50 @@ export class FacturaScriptsAdapter {
       paidDate: normalizeFsDate(r.fechapago),
       codpago: r.codpago || '',
       paymentMethod: (r.codpago && payMap.get(r.codpago)) || r.codpago || '-',
+      notes: (r.observaciones || '').trim(),
     }));
   }
 
   async markCustomerReceiptPaid(receipt, paymentInfo = {}) {
     const today = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+    const origAmount = +Number(receipt.amount || 0).toFixed(2);
+    const reqAmount = paymentInfo.amount !== undefined ? +Number(paymentInfo.amount).toFixed(2) : origAmount;
+    const payAmount = reqAmount > 0 ? Math.min(origAmount, reqAmount) : origAmount;
+    const isPartial = origAmount > 0 && payAmount > 0 && payAmount < origAmount - 0.005;
+    const remaining = isPartial ? +(origAmount - payAmount).toFixed(2) : 0;
+
     const form = { pagado: 1, fechapago: today };
     if (paymentInfo.codpago) form.codpago = paymentInfo.codpago;
+    if (isPartial) form.importe = payAmount.toFixed(2);
+    const obsText = [
+      receipt.notes || '',
+      isPartial ? `Entrega parcial (${payAmount.toFixed(2)} € de ${origAmount.toFixed(2)} €)` : '',
+      paymentInfo.notes || '',
+    ].filter(Boolean).join(' | ');
+    if (obsText) form.observaciones = obsText;
+
     const res = await this.request('PUT', `reciboclientes/${encodeURIComponent(receipt.id)}`, { form });
+
+    if (isPartial && remaining > 0) {
+      const remForm = {
+        codcliente: receipt.customerCode || '',
+        idempresa: receipt.idempresa || 1,
+        coddivisa: receipt.coddivisa || 'EUR',
+        codpago: receipt.codpago || paymentInfo.codpago || 'CONT',
+        fecha: today,
+        vencimiento: receipt.dueDate || today,
+        importe: remaining.toFixed(2),
+        pagado: 0,
+        numero: Number(receipt.numero || 1) + 1,
+        observaciones: `Resto pendiente de ${receipt.docRef || receipt.code}`,
+      };
+      if (receipt.idfactura) remForm.idfactura = receipt.idfactura;
+      if (receipt.docRef) remForm.codigofactura = receipt.docRef;
+      await this.request('POST', 'reciboclientes', { form: remForm });
+    }
+
     this.client.customerStatusCache?.clear();
-    return res?.data || res;
+    return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
   }
 
   async getSupplierReceipts() {
@@ -1813,6 +1854,13 @@ export class FacturaScriptsAdapter {
 
     return (Array.isArray(receipts) ? receipts : []).map((r) => ({
       id: r.idrecibo,
+      idfactura: r.idfactura || null,
+      idempresa: r.idempresa || 1,
+      coddivisa: r.coddivisa || 'EUR',
+      numero: Number(r.numero || 1),
+      sourceModel: 'facturaproveedores',
+      sourceId: Number(r.idfactura || 0),
+      docNum: r.codigofactura || '',
       code: r.codigofactura ? `${r.codigofactura} #${r.numero || 1}` : `PAG #${r.idrecibo}`,
       docRef: r.codigofactura || `FPROV #${r.idfactura || ''}`,
       supplierCode: r.codproveedor || '',
@@ -1824,15 +1872,49 @@ export class FacturaScriptsAdapter {
       paidDate: normalizeFsDate(r.fechapago),
       codpago: r.codpago || '',
       paymentMethod: (r.codpago && payMap.get(r.codpago)) || r.codpago || '-',
+      notes: (r.observaciones || '').trim(),
     }));
   }
 
   async markSupplierReceiptPaid(receipt, paymentInfo = {}) {
     const today = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+    const origAmount = +Number(receipt.amount || 0).toFixed(2);
+    const reqAmount = paymentInfo.amount !== undefined ? +Number(paymentInfo.amount).toFixed(2) : origAmount;
+    const payAmount = reqAmount > 0 ? Math.min(origAmount, reqAmount) : origAmount;
+    const isPartial = origAmount > 0 && payAmount > 0 && payAmount < origAmount - 0.005;
+    const remaining = isPartial ? +(origAmount - payAmount).toFixed(2) : 0;
+
     const form = { pagado: 1, fechapago: today };
     if (paymentInfo.codpago) form.codpago = paymentInfo.codpago;
+    if (isPartial) form.importe = payAmount.toFixed(2);
+    const obsText = [
+      receipt.notes || '',
+      isPartial ? `Pago parcial (${payAmount.toFixed(2)} € de ${origAmount.toFixed(2)} €)` : '',
+      paymentInfo.notes || '',
+    ].filter(Boolean).join(' | ');
+    if (obsText) form.observaciones = obsText;
+
     const res = await this.request('PUT', `reciboproveedores/${encodeURIComponent(receipt.id)}`, { form });
+
+    if (isPartial && remaining > 0) {
+      const remForm = {
+        codproveedor: receipt.supplierCode || '',
+        idempresa: receipt.idempresa || 1,
+        coddivisa: receipt.coddivisa || 'EUR',
+        codpago: receipt.codpago || paymentInfo.codpago || 'CONT',
+        fecha: today,
+        vencimiento: receipt.dueDate || today,
+        importe: remaining.toFixed(2),
+        pagado: 0,
+        numero: Number(receipt.numero || 1) + 1,
+        observaciones: `Resto pendiente de ${receipt.docRef || receipt.code}`,
+      };
+      if (receipt.idfactura) remForm.idfactura = receipt.idfactura;
+      if (receipt.docRef) remForm.codigofactura = receipt.docRef;
+      await this.request('POST', 'reciboproveedores', { form: remForm });
+    }
+
     this.client.cachedSuppliers = null;
-    return res?.data || res;
+    return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
   }
 }

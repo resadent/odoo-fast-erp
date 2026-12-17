@@ -2361,7 +2361,7 @@ export class OdooClient {
       this.companyInfo.user = user.name || user.username;
       if (this.config.lastFastErpUser !== user.username) {
         this.config.lastFastErpUser = user.username;
-        this.saveConfig(this.config).catch(() => {});
+        Promise.resolve(this.saveConfig(this.config)).catch(() => {});
       }
     }
   }
@@ -2710,11 +2710,35 @@ export class OdooClient {
     if (this.isDemo()) {
       const item = this.demoCustomerReceipts.find((r) => String(r.id) === String(receipt.id));
       if (item) {
+        const origAmount = +Number(item.amount || 0).toFixed(2);
+        const reqAmount = paymentInfo.amount !== undefined ? +Number(paymentInfo.amount).toFixed(2) : origAmount;
+        const payAmount = reqAmount > 0 ? Math.min(origAmount, reqAmount) : origAmount;
+        const isPartial = origAmount > 0 && payAmount > 0 && payAmount < origAmount - 0.005;
+        const remaining = isPartial ? +(origAmount - payAmount).toFixed(2) : 0;
+        const paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+
+        item.amount = payAmount;
         item.paid = true;
-        item.paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+        item.paidDate = paidDate;
         if (paymentInfo.paymentMethod) item.paymentMethod = paymentInfo.paymentMethod;
+        if (paymentInfo.codpago) item.codpago = paymentInfo.codpago;
+        if (paymentInfo.notes) item.notes = paymentInfo.notes;
+
+        if (isPartial && remaining > 0) {
+          this.demoCustomerReceipts.unshift({
+            ...item,
+            id: `rc-rem-${Date.now()}`,
+            code: `${item.code}-R`,
+            amount: remaining,
+            paid: false,
+            paidDate: '',
+            notes: `Resto pendiente tras entrega parcial de ${payAmount.toFixed(2)} €`,
+          });
+        }
+
         const cust = this.demoCustomers.find((c) => String(c.code) === String(item.customerCode));
-        if (cust) cust.balance = Math.max(0, +(Number(cust.balance || 0) - Number(item.amount || 0)).toFixed(2));
+        if (cust) cust.balance = Math.max(0, +(Number(cust.balance || 0) - payAmount).toFixed(2));
+        return { ...item, isPartial, paidAmount: payAmount, remaining };
       }
       return item;
     }
@@ -2760,11 +2784,35 @@ export class OdooClient {
     if (this.isDemo()) {
       const item = this.demoSupplierReceipts.find((r) => String(r.id) === String(receipt.id));
       if (item) {
+        const origAmount = +Number(item.amount || 0).toFixed(2);
+        const reqAmount = paymentInfo.amount !== undefined ? +Number(paymentInfo.amount).toFixed(2) : origAmount;
+        const payAmount = reqAmount > 0 ? Math.min(origAmount, reqAmount) : origAmount;
+        const isPartial = origAmount > 0 && payAmount > 0 && payAmount < origAmount - 0.005;
+        const remaining = isPartial ? +(origAmount - payAmount).toFixed(2) : 0;
+        const paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+
+        item.amount = payAmount;
         item.paid = true;
-        item.paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+        item.paidDate = paidDate;
         if (paymentInfo.paymentMethod) item.paymentMethod = paymentInfo.paymentMethod;
+        if (paymentInfo.codpago) item.codpago = paymentInfo.codpago;
+        if (paymentInfo.notes) item.notes = paymentInfo.notes;
+
+        if (isPartial && remaining > 0) {
+          this.demoSupplierReceipts.unshift({
+            ...item,
+            id: `rp-rem-${Date.now()}`,
+            code: `${item.code}-R`,
+            amount: remaining,
+            paid: false,
+            paidDate: '',
+            notes: `Resto pendiente tras pago parcial de ${payAmount.toFixed(2)} €`,
+          });
+        }
+
         const sup = this.demoSuppliers.find((s) => String(s.code) === String(item.supplierCode));
-        if (sup) sup.balance = Math.max(0, +(Number(sup.balance || 0) - Number(item.amount || 0)).toFixed(2));
+        if (sup) sup.balance = Math.max(0, +(Number(sup.balance || 0) - payAmount).toFixed(2));
+        return { ...item, isPartial, paidAmount: payAmount, remaining };
       }
       return item;
     }

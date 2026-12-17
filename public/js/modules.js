@@ -1260,7 +1260,7 @@ export class ModuleManager {
                     <th style="width:95px">VENCIMIENTO</th>
                     <th style="width:125px">FORMA PAGO</th>
                     <th class="num" style="width:105px">IMPORTE €</th>
-                    <th style="width:150px;text-align:right">ACCIÓN</th>
+                    <th style="width:215px;text-align:right">ACCIÓN</th>
                   </tr>
                 </thead>
                 <tbody id="mod-rec-tbody">
@@ -1270,14 +1270,18 @@ export class ModuleManager {
                           const pName = isPay ? r.supplierName : r.customerName;
                           return `
                             <tr data-ridx="${idx}">
-                              <td><strong>${esc(r.code)}</strong></td>
+                              <td>
+                                <strong>${esc(r.code)}</strong>
+                                ${r.notes ? `<div style="font-size:10.5px;color:var(--slate-500);max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(r.notes)}">${esc(r.notes)}</div>` : ''}
+                              </td>
                               <td>${esc(r.docRef)}</td>
                               <td>${esc(pName)}</td>
                               <td>${esc(r.date || '-')}</td>
                               <td>${esc(r.dueDate || '-')}</td>
                               <td>${esc(r.paymentMethod || '-')}</td>
                               <td class="num"><strong>${formatMoney(r.amount || 0)} €</strong></td>
-                              <td style="text-align:right">
+                              <td style="text-align:right;white-space:nowrap">
+                                <button type="button" class="btn" data-view-idx="${idx}" title="Ver documento completo" style="padding:3px 7px;font-size:11px;margin-right:4px">👁 Doc.</button>
                                 ${r.paid
                                   ? `<span class="mod-badge paid">${paidLabel} ${esc(r.paidDate || '')}</span>`
                                   : `<button type="button" class="btn btn-primary" data-pay-idx="${idx}" style="padding:3px 10px;font-size:11.5px">${actionLabel}</button>`}
@@ -1319,24 +1323,201 @@ export class ModuleManager {
       });
 
       this.moduleEl.querySelector('#mod-rec-tbody').addEventListener('click', async (e) => {
+        const viewBtn = e.target.closest('[data-view-idx]');
+        if (viewBtn) {
+          const item = list[Number(viewBtn.dataset.viewIdx)];
+          if (item) {
+            this.modals.openDocumentViewerModal({
+              ...item,
+              docNum: item.docNum || item.docRef,
+              docType: isPay ? 'Factura Compra' : 'Factura',
+              supplier: isPay ? item.supplierName : undefined,
+              customerName: !isPay ? item.customerName : undefined,
+            });
+          }
+          return;
+        }
         const btn = e.target.closest('[data-pay-idx]');
         if (!btn) return;
         const item = list[Number(btn.dataset.payIdx)];
         if (!item) return;
-        try {
-          if (isPay) await this.odoo.markSupplierReceiptPaid(item);
-          else await this.odoo.markCustomerReceiptPaid(item);
-          this.showToast(`${isPay ? 'Pago' : 'Cobro'} registrado (${item.code} — ${formatMoney(item.amount)} €)`, 'success');
+        this._openRegisterReceiptPaymentModal(kind, item, async () => {
           receipts = isPay
             ? await this.odoo.getSupplierReceipts().catch(() => receipts)
             : await this.odoo.getCustomerReceipts().catch(() => receipts);
           draw();
-        } catch (err) {
-          this.showToast(`Error registrando ${isPay ? 'pago' : 'cobro'}: ${err?.message || err}`, 'error');
-        }
+        });
       });
     };
 
     draw();
+  }
+
+  _openRegisterReceiptPaymentModal(kind, receipt, onCompleted) {
+    const isPay = kind === 'payments';
+    const verb = isPay ? 'Pago' : 'Cobro';
+    const partyLabel = isPay ? 'Proveedor' : 'Cliente';
+    const partyName = isPay ? receipt.supplierName : receipt.customerName;
+    const pendingAmt = +Number(receipt.amount || 0).toFixed(2);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const methods = this.odoo.getPaymentMethods() || [];
+    const curCode = String(receipt.codpago || '').toUpperCase();
+    const curName = norm(receipt.paymentMethod || '');
+
+    const methodOptionsHtml = methods
+      .map((m, idx) => {
+        const mCode = m.codpago || m.code || m.id;
+        const isSel =
+          (curCode && String(mCode).toUpperCase() === curCode) ||
+          (curName && norm(m.name || '') === curName) ||
+          (!curCode && idx === 0);
+        return `<option value="${esc(mCode)}" data-name="${esc(m.name)}" ${isSel ? 'selected' : ''}>${esc(m.name)}${m.codpago ? ` (${esc(m.codpago)})` : ''}</option>`;
+      })
+      .join('');
+
+    const modal = this.modals.createModal({
+      id: `register-receipt-${kind}`,
+      title: `Registrar ${verb} — ${esc(receipt.code)}`,
+      size: 'md',
+      bodyHtml: `
+        <div class="product-meta-strip" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px">
+          <div><small>${partyLabel}</small><div><strong>${esc(partyName || '-')}</strong></div></div>
+          <div><small>Documento / Recibo</small><div><strong>${esc(receipt.docRef || '-')} · ${esc(receipt.code)}</strong></div></div>
+          <div><small>Vencimiento</small><div><strong>${esc(receipt.dueDate || '-')}</strong></div></div>
+          <div><small>Importe Pendiente</small><div><strong style="font-size:16px;color:var(--blue-600)">${formatMoney(pendingAmt)} €</strong></div></div>
+        </div>
+
+        <form id="rp-form" style="display:flex;flex-direction:column;gap:12px">
+          <div class="login-form-row">
+            <div class="login-field">
+              <label for="rp-method">Método de ${verb.toLowerCase()} *</label>
+              <select id="rp-method" style="height:36px;border:1px solid var(--slate-300);border-radius:6px;padding:0 8px;font-weight:600;font-size:13.5px">
+                ${methodOptionsHtml || '<option value="CONT" data-name="Contado">Contado</option>'}
+              </select>
+            </div>
+            <div class="login-field">
+              <label for="rp-amount">Importe a ${isPay ? 'pagar' : 'cobrar'} (€) *</label>
+              <input type="text" id="rp-amount" value="${formatMoney(pendingAmt)}" autocomplete="off" style="text-align:right;font-size:16px;font-weight:800" />
+            </div>
+          </div>
+
+          <div id="rp-status-box" style="padding:10px 12px;border-radius:6px;font-size:12.5px;font-weight:700;background:#dcfce7;color:#166534;border:1px solid #86efac"></div>
+
+          <div class="login-form-row">
+            <div class="login-field">
+              <label for="rp-date">Fecha de ${verb.toLowerCase()}</label>
+              <input type="date" id="rp-date" value="${today}" />
+            </div>
+            <div class="login-field">
+              <label for="rp-notes">Referencia / Observaciones (opcional)</label>
+              <input type="text" id="rp-notes" placeholder="Ej. Transferencia, entrega a cuenta…" autocomplete="off" />
+            </div>
+          </div>
+        </form>
+      `,
+      footerHtml: `
+        <div class="modal-hints">
+          <span><kbd>Intro</kbd> Confirmar ${verb.toLowerCase()}</span>
+          <span><kbd>Esc</kbd> Cancelar</span>
+        </div>
+        <div>
+          <button type="button" class="btn" id="rp-cancel">Cancelar (Esc)</button>
+          <button type="button" class="btn btn-primary" id="rp-confirm">Confirmar ${verb} (Intro)</button>
+        </div>
+      `,
+      onKeyDown: (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          confirmPayment();
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const selMethod = modal.backdrop.querySelector('#rp-method');
+    const inpAmount = modal.backdrop.querySelector('#rp-amount');
+    const inpDate = modal.backdrop.querySelector('#rp-date');
+    const inpNotes = modal.backdrop.querySelector('#rp-notes');
+    const statusBox = modal.backdrop.querySelector('#rp-status-box');
+    const btnConfirm = modal.backdrop.querySelector('#rp-confirm');
+
+    const updateStatus = () => {
+      const val = +parseLocaleNumber(inpAmount.value).toFixed(2);
+      if (!Number.isFinite(val) || val <= 0) {
+        statusBox.style.background = '#fee2e2';
+        statusBox.style.color = '#991b1b';
+        statusBox.style.borderColor = '#fca5a5';
+        statusBox.textContent = 'Introduce un importe válido mayor que 0,00 €.';
+        btnConfirm.disabled = true;
+        return;
+      }
+      btnConfirm.disabled = false;
+      if (val < pendingAmt - 0.005) {
+        const rem = +(pendingAmt - val).toFixed(2);
+        statusBox.style.background = '#fef3c7';
+        statusBox.style.color = '#92400e';
+        statusBox.style.borderColor = '#fcd34d';
+        statusBox.textContent = `Entrega parcial: se ${isPay ? 'pagarán' : 'cobrarán'} ${formatMoney(val)} € y quedará un recibo pendiente de ${formatMoney(rem)} €.`;
+      } else if (val > pendingAmt + 0.005) {
+        const change = +(val - pendingAmt).toFixed(2);
+        statusBox.style.background = '#dbeafe';
+        statusBox.style.color = '#1e40af';
+        statusBox.style.borderColor = '#93c5fd';
+        statusBox.textContent = `${verb} completo de ${formatMoney(pendingAmt)} € · Cambio / exceso: ${formatMoney(change)} €.`;
+      } else {
+        statusBox.style.background = '#dcfce7';
+        statusBox.style.color = '#166534';
+        statusBox.style.borderColor = '#86efac';
+        statusBox.textContent = `${verb} completo (${formatMoney(pendingAmt)} €) — el recibo quedará liquidado.`;
+      }
+    };
+
+    let submitting = false;
+    const confirmPayment = async () => {
+      if (submitting) return;
+      const val = +parseLocaleNumber(inpAmount.value).toFixed(2);
+      if (!Number.isFinite(val) || val <= 0) {
+        updateStatus();
+        inpAmount.focus();
+        return;
+      }
+      submitting = true;
+      btnConfirm.disabled = true;
+      const opt = selMethod.options[selMethod.selectedIndex];
+      const paymentInfo = {
+        codpago: selMethod.value || '',
+        paymentMethod: opt?.dataset?.name || opt?.textContent || selMethod.value || '',
+        amount: val,
+        paidDate: inpDate.value || today,
+        notes: inpNotes.value.trim(),
+      };
+      try {
+        const res = isPay
+          ? await this.odoo.markSupplierReceiptPaid(receipt, paymentInfo)
+          : await this.odoo.markCustomerReceiptPaid(receipt, paymentInfo);
+        const msg = res?.isPartial
+          ? `Entrega parcial registrada: ${formatMoney(res.paidAmount)} € (${paymentInfo.paymentMethod}) · Resto pendiente: ${formatMoney(res.remaining)} €`
+          : `${verb} completo registrado: ${formatMoney(Math.min(val, pendingAmt))} € (${paymentInfo.paymentMethod})`;
+        this.showToast(msg, 'success');
+        modal.close();
+        if (onCompleted) await onCompleted();
+      } catch (err) {
+        submitting = false;
+        btnConfirm.disabled = false;
+        this.showToast(`Error registrando ${verb.toLowerCase()}: ${err?.message || err}`, 'error');
+      }
+    };
+
+    inpAmount.addEventListener('input', updateStatus);
+    modal.backdrop.querySelector('#rp-cancel').addEventListener('click', () => modal.close());
+    btnConfirm.addEventListener('click', confirmPayment);
+
+    updateStatus();
+    requestAnimationFrame(() => {
+      inpAmount.focus();
+      inpAmount.select();
+    });
   }
 }
