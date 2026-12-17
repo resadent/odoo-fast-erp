@@ -1865,7 +1865,7 @@ export class FacturaScriptsAdapter {
         codcliente: receipt.customerCode || '',
         idempresa: receipt.idempresa || 1,
         coddivisa: receipt.coddivisa || 'EUR',
-        codpago: receipt.codpago || paymentInfo.codpago || 'CONT',
+        codpago: this._resolveCreditCodPago(),
         fecha: today,
         vencimiento: receipt.dueDate || today,
         importe: remaining.toFixed(2),
@@ -1882,13 +1882,30 @@ export class FacturaScriptsAdapter {
     return { ...(res?.data || res), isPartial, paidAmount: payAmount, remaining };
   }
 
-  async _reconcileInvoiceReceipts(isPurchase, receipt) {
+  _resolveCreditCodPago() {
+    const methods = this.client.cachedPaymentMethods || [];
+    const exactFp2 = methods.find((m) => String(m.codpago || '').toUpperCase() === 'FP2');
+    if (exactFp2) return exactFp2.codpago;
+    const byName = methods.find((m) => {
+      const lbl = String(`${m.codpago || ''} ${m.name || ''}`)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return /cred/i.test(lbl);
+    });
+    if (byName) return byName.codpago;
+    const anyCredit = methods.find((m) => m.type === 'credit');
+    return anyCredit?.codpago || 'FP2';
+  }
+
+  async _reconcileInvoiceReceipts(isPurchase, receipt, forceCreditMethod = false) {
     const idfactura = Number(receipt?.idfactura || receipt?.sourceId || 0);
     if (!idfactura) return;
     const invEp = isPurchase ? 'facturaproveedores' : 'facturaclientes';
     const recEp = isPurchase ? 'reciboproveedores' : 'reciboclientes';
     const partyKey = isPurchase ? 'codproveedor' : 'codcliente';
     const partyVal = isPurchase ? (receipt.supplierCode || '') : (receipt.customerCode || '');
+    const creditCodPago = this._resolveCreditCodPago();
 
     try {
       const [inv, allRecs] = await Promise.all([
@@ -1917,6 +1934,9 @@ export class FacturaScriptsAdapter {
             pagado: 0,
             fechapago: '',
           };
+          if (forceCreditMethod) {
+            form.codpago = creditCodPago;
+          }
           if (paidSum <= 0.005) {
             form.observaciones = '';
           }
@@ -1926,7 +1946,7 @@ export class FacturaScriptsAdapter {
           }
         }
       } else if (neededUnpaid > 0.005) {
-        // Si se borraron todos los recibos, regenerar el recibo pendiente por el importe total restante
+        // Si se borraron todos los recibos, regenerar el recibo pendiente por el importe total restante en Crédito
         const today = new Date().toISOString().slice(0, 10);
         const newForm = {
           [partyKey]: inv[partyKey] || partyVal,
@@ -1934,7 +1954,7 @@ export class FacturaScriptsAdapter {
           codigofactura: inv.codigo || receipt.docRef || '',
           idempresa: inv.idempresa || receipt.idempresa || 1,
           coddivisa: inv.coddivisa || receipt.coddivisa || 'EUR',
-          codpago: inv.codpago || receipt.codpago || 'CONT',
+          codpago: forceCreditMethod ? creditCodPago : (inv.codpago || creditCodPago),
           fecha: inv.fecha ? normalizeFsDate(inv.fecha) : today,
           vencimiento: receipt.dueDate || today,
           importe: neededUnpaid.toFixed(2),
@@ -1967,10 +1987,10 @@ export class FacturaScriptsAdapter {
 
   async deleteCustomerReceipt(receipt, mode = 'delete') {
     if (mode === 'revert') {
-      return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '' });
+      return this.updateCustomerReceipt(receipt, { paid: false, paidDate: '', codpago: this._resolveCreditCodPago() });
     }
     const res = await this.request('DELETE', `reciboclientes/${encodeURIComponent(receipt.id)}`);
-    await this._reconcileInvoiceReceipts(false, receipt);
+    await this._reconcileInvoiceReceipts(false, receipt, true);
     this.client.customerStatusCache?.clear();
     return res;
   }
@@ -2033,7 +2053,7 @@ export class FacturaScriptsAdapter {
         codproveedor: receipt.supplierCode || '',
         idempresa: receipt.idempresa || 1,
         coddivisa: receipt.coddivisa || 'EUR',
-        codpago: receipt.codpago || paymentInfo.codpago || 'CONT',
+        codpago: this._resolveCreditCodPago(),
         fecha: today,
         vencimiento: receipt.dueDate || today,
         importe: remaining.toFixed(2),
@@ -2069,10 +2089,10 @@ export class FacturaScriptsAdapter {
 
   async deleteSupplierReceipt(receipt, mode = 'delete') {
     if (mode === 'revert') {
-      return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '' });
+      return this.updateSupplierReceipt(receipt, { paid: false, paidDate: '', codpago: this._resolveCreditCodPago() });
     }
     const res = await this.request('DELETE', `reciboproveedores/${encodeURIComponent(receipt.id)}`);
-    await this._reconcileInvoiceReceipts(true, receipt);
+    await this._reconcileInvoiceReceipts(true, receipt, true);
     this.client.cachedSuppliers = null;
     return res;
   }

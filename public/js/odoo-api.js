@@ -2791,6 +2791,8 @@ export class OdooClient {
         if (dupIdx >= 0) list.splice(dupIdx, 1);
       }
       primary.amount = +(total + Number(restoredAmount || 0)).toFixed(2);
+      primary.codpago = '005';
+      primary.paymentMethod = 'CRÉDITO / PENDIENTE';
       const hasAnyPaid = list.some((r) => r.paid && String(r.docRef || '') === String(docRef));
       if (!hasAnyPaid) primary.notes = '';
     }
