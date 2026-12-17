@@ -17,6 +17,55 @@ function norm(str) {
     .toLowerCase();
 }
 
+function applyColumnSort(items, sortState, columns) {
+  if (!sortState?.key || !columns[sortState.key]) return items;
+  const col = columns[sortState.key];
+  const dir = sortState.dir === 'desc' ? -1 : 1;
+  return [...items].sort((a, b) => {
+    const va = col.get(a);
+    const vb = col.get(b);
+    if (col.type === 'number') {
+      const na = Number(va) || 0;
+      const nb = Number(vb) || 0;
+      return (na - nb) * dir;
+    }
+    if (col.type === 'date') {
+      const sa = String(va || '').trim();
+      const sb = String(vb || '').trim();
+      if (!sa && !sb) return 0;
+      if (!sa) return 1;
+      if (!sb) return -1;
+      return sa.localeCompare(sb) * dir;
+    }
+    const sa = String(va ?? '').trim();
+    const sb = String(vb ?? '').trim();
+    return sa.localeCompare(sb, 'es', { numeric: true, sensitivity: 'base' }) * dir;
+  });
+}
+
+function renderSortTh(label, key, sortState, opts = {}) {
+  const isActive = sortState.key === key;
+  const ind = isActive ? (sortState.dir === 'asc' ? '▲' : '▼') : '⇅';
+  const cls = ['sortable-th', isActive ? 'sort-active' : '', opts.className || ''].filter(Boolean).join(' ');
+  const styleAttr = opts.style ? ` style="${opts.style}"` : '';
+  return `<th class="${cls}" data-sort-key="${key}"${styleAttr} title="Ordenar por ${esc(label)}">${esc(label)}<span class="sort-ind">${ind}</span></th>`;
+}
+
+function bindSortHeaders(container, sortState, onToggle) {
+  container.querySelectorAll('th[data-sort-key]').forEach((th) => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sortKey;
+      if (sortState.key === key) {
+        sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortState.key = key;
+        sortState.dir = 'asc';
+      }
+      onToggle();
+    });
+  });
+}
+
 const MENU_ITEMS = [
   {
     id: 'customers',
@@ -479,17 +528,27 @@ export class ModuleManager {
     let customers = await this.odoo.getCustomers().catch(() => []);
     let query = opts.query || '';
     let selectedIdx = 0;
+    const sortState = { key: null, dir: 'asc' };
+    const sortCols = {
+      code: { type: 'code', get: (c) => c.code },
+      name: { type: 'text', get: (c) => c.name },
+      vat: { type: 'text', get: (c) => c.vat },
+      pricelist: { type: 'text', get: (c) => c.pricelistName },
+      balance: { type: 'number', get: (c) => c.balance },
+    };
 
     const getFiltered = () => {
       const q = norm(query);
-      if (!q) return customers;
-      return customers.filter(
-        (c) =>
-          norm(c.code).includes(q) ||
-          norm(c.name).includes(q) ||
-          norm(c.vat).includes(q) ||
-          norm(c.phone).includes(q)
-      );
+      const base = !q
+        ? customers
+        : customers.filter(
+            (c) =>
+              norm(c.code).includes(q) ||
+              norm(c.name).includes(q) ||
+              norm(c.vat).includes(q) ||
+              norm(c.phone).includes(q)
+          );
+      return applyColumnSort(base, sortState, sortCols);
     };
 
     const draw = () => {
@@ -521,11 +580,11 @@ export class ModuleManager {
               <table class="lookup-table">
                 <thead>
                   <tr>
-                    <th style="width:90px">CÓDIGO</th>
-                    <th>NOMBRE / RAZÓN SOCIAL</th>
-                    <th style="width:105px">CIF/NIF</th>
-                    <th style="width:125px">TARIFA</th>
-                    <th class="num" style="width:100px">SALDO €</th>
+                    ${renderSortTh('CÓDIGO', 'code', sortState, { style: 'width:90px' })}
+                    ${renderSortTh('NOMBRE / RAZÓN SOCIAL', 'name', sortState)}
+                    ${renderSortTh('CIF/NIF', 'vat', sortState, { style: 'width:105px' })}
+                    ${renderSortTh('TARIFA', 'pricelist', sortState, { style: 'width:125px' })}
+                    ${renderSortTh('SALDO €', 'balance', sortState, { className: 'num', style: 'width:100px' })}
                   </tr>
                 </thead>
                 <tbody id="mod-cust-tbody">
@@ -598,6 +657,11 @@ export class ModuleManager {
         draw();
       });
 
+      bindSortHeaders(this.moduleEl, sortState, () => {
+        selectedIdx = 0;
+        draw();
+      });
+
       this.moduleEl.querySelector('#btn-cust-new').addEventListener('click', () => {
         this._openPartyFormModal('customer', null, async () => {
           customers = await this.odoo.getCustomers(true).catch(() => customers);
@@ -639,17 +703,27 @@ export class ModuleManager {
     let suppliers = await this.odoo.getSuppliers().catch(() => []);
     let query = opts.query || '';
     let selectedIdx = 0;
+    const sortState = { key: null, dir: 'asc' };
+    const sortCols = {
+      code: { type: 'code', get: (s) => s.code },
+      name: { type: 'text', get: (s) => s.name },
+      vat: { type: 'text', get: (s) => s.vat },
+      paymentTerm: { type: 'text', get: (s) => s.paymentTerm },
+      balance: { type: 'number', get: (s) => s.balance },
+    };
 
     const getFiltered = () => {
       const q = norm(query);
-      if (!q) return suppliers;
-      return suppliers.filter(
-        (s) =>
-          norm(s.code).includes(q) ||
-          norm(s.name).includes(q) ||
-          norm(s.vat).includes(q) ||
-          norm(s.phone).includes(q)
-      );
+      const base = !q
+        ? suppliers
+        : suppliers.filter(
+            (s) =>
+              norm(s.code).includes(q) ||
+              norm(s.name).includes(q) ||
+              norm(s.vat).includes(q) ||
+              norm(s.phone).includes(q)
+          );
+      return applyColumnSort(base, sortState, sortCols);
     };
 
     const draw = () => {
@@ -681,11 +755,11 @@ export class ModuleManager {
               <table class="lookup-table">
                 <thead>
                   <tr>
-                    <th style="width:90px">CÓDIGO</th>
-                    <th>RAZÓN SOCIAL / NOMBRE</th>
-                    <th style="width:105px">CIF/NIF</th>
-                    <th style="width:125px">FORMA PAGO</th>
-                    <th class="num" style="width:105px">SALDO €</th>
+                    ${renderSortTh('CÓDIGO', 'code', sortState, { style: 'width:90px' })}
+                    ${renderSortTh('RAZÓN SOCIAL / NOMBRE', 'name', sortState)}
+                    ${renderSortTh('CIF/NIF', 'vat', sortState, { style: 'width:105px' })}
+                    ${renderSortTh('FORMA PAGO', 'paymentTerm', sortState, { style: 'width:125px' })}
+                    ${renderSortTh('SALDO €', 'balance', sortState, { className: 'num', style: 'width:105px' })}
                   </tr>
                 </thead>
                 <tbody id="mod-sup-tbody">
@@ -754,6 +828,11 @@ export class ModuleManager {
         const tr = e.target.closest('tr[data-idx]');
         if (!tr) return;
         selectedIdx = Number(tr.dataset.idx);
+        draw();
+      });
+
+      bindSortHeaders(this.moduleEl, sortState, () => {
+        selectedIdx = 0;
         draw();
       });
 
@@ -1207,16 +1286,28 @@ export class ModuleManager {
       : await this.odoo.getCustomerReceipts().catch(() => []);
     let statusFilter = 'pending'; // 'pending' | 'paid' | 'all'
     let query = opts.query || '';
+    const sortState = { key: null, dir: 'asc' };
+    const sortCols = {
+      code: { type: 'code', get: (r) => r.code },
+      docRef: { type: 'code', get: (r) => r.docRef },
+      party: { type: 'text', get: (r) => (isPay ? r.supplierName : r.customerName) },
+      date: { type: 'date', get: (r) => r.date },
+      dueDate: { type: 'date', get: (r) => r.dueDate },
+      paymentMethod: { type: 'text', get: (r) => r.paymentMethod },
+      amount: { type: 'number', get: (r) => r.amount },
+      status: { type: 'text', get: (r) => (r.paid ? `1-${r.paidDate || ''}` : '0') },
+    };
 
     const getFiltered = () => {
       const q = norm(query);
-      return receipts.filter((r) => {
+      const base = receipts.filter((r) => {
         if (statusFilter === 'pending' && r.paid) return false;
         if (statusFilter === 'paid' && !r.paid) return false;
         const pName = isPay ? r.supplierName : r.customerName;
         if (q && !norm(pName).includes(q) && !norm(r.docRef).includes(q) && !norm(r.code).includes(q)) return false;
         return true;
       });
+      return applyColumnSort(base, sortState, sortCols);
     };
 
     const draw = () => {
@@ -1253,14 +1344,14 @@ export class ModuleManager {
               <table class="lookup-table">
                 <thead>
                   <tr>
-                    <th style="width:130px">RECIBO</th>
-                    <th style="width:130px">DOCUMENTO</th>
-                    <th>${partyHeader}</th>
-                    <th style="width:95px">FECHA</th>
-                    <th style="width:95px">VENCIMIENTO</th>
-                    <th style="width:125px">FORMA PAGO</th>
-                    <th class="num" style="width:105px">IMPORTE €</th>
-                    <th style="width:215px;text-align:right">ACCIÓN</th>
+                    ${renderSortTh('RECIBO', 'code', sortState, { style: 'width:130px' })}
+                    ${renderSortTh('DOCUMENTO', 'docRef', sortState, { style: 'width:130px' })}
+                    ${renderSortTh(partyHeader, 'party', sortState)}
+                    ${renderSortTh('FECHA', 'date', sortState, { style: 'width:95px' })}
+                    ${renderSortTh('VENCIMIENTO', 'dueDate', sortState, { style: 'width:110px' })}
+                    ${renderSortTh('FORMA PAGO', 'paymentMethod', sortState, { style: 'width:130px' })}
+                    ${renderSortTh('IMPORTE €', 'amount', sortState, { className: 'num', style: 'width:105px' })}
+                    ${renderSortTh('ACCIÓN', 'status', sortState, { style: 'width:215px;text-align:right' })}
                   </tr>
                 </thead>
                 <tbody id="mod-rec-tbody">
@@ -1321,6 +1412,8 @@ export class ModuleManager {
         this.showToast('Cartera actualizada', 'info');
         draw();
       });
+
+      bindSortHeaders(this.moduleEl, sortState, draw);
 
       this.moduleEl.querySelector('#mod-rec-tbody').addEventListener('click', async (e) => {
         const viewBtn = e.target.closest('[data-view-idx]');

@@ -2151,3 +2151,32 @@ kbd {
 .view-sales.purchase-mode .doc-total-box {
   background: linear-gradient(135deg, #451a03 0%, #78350f 100%);
 }
+
+/* Cabeceras ordenables en tablas de módulos */
+.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sortable-th:hover {
+  background: #e2e8f0;
+  color: var(--navy-900);
+}
+
+.sortable-th.sort-active {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.sortable-th .sort-ind {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.45;
+}
+
+.sortable-th.sort-active .sort-ind {
+  opacity: 1;
+  color: #1d4ed8;
+}
