@@ -2128,3 +2128,23 @@ kbd {
 .mod-badge.paid { background: #dcfce7; color: #166534; }
 .mod-badge.pending { background: #fef3c7; color: #92400e; }
 .mod-badge.info { background: #dbeafe; color: #1e40af; }
+
+/* Tema visual distintivo cuando el área de documentos está en modo COMPRAS */
+.view-sales.purchase-mode .doc-header {
+  border-bottom: 2px solid #f59e0b;
+  background: #fffbeb;
+}
+
+.view-sales.purchase-mode .doc-type-badge {
+  background: #b45309;
+  color: #ffffff;
+}
+
+.view-sales.purchase-mode .doc-type-badge.refund {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
+.view-sales.purchase-mode .doc-total-box {
+  background: linear-gradient(135deg, #451a03 0%, #78350f 100%);
+}

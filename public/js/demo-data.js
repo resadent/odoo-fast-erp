@@ -519,6 +519,14 @@ export const DOC_TYPES = [
   { id: 'quotation', label: 'Presupuesto', title: 'Presupuesto de venta', serie: '2026/PRE', odooModel: 'sale.order', fsModel: 'crearPresupuestoCliente', isTpv: false },
 ];
 
+export const PURCHASE_DOC_TYPES = [
+  { id: 'purchase_invoice', label: 'Factura', title: 'Factura de compra', serie: '2026/FC', odooModel: 'account.move (in_invoice)', fsModel: 'crearFacturaProveedor', isTpv: false, isPurchase: true },
+  { id: 'purchase_delivery', label: 'Albarán', title: 'Albarán de compra', serie: '2026/AC', odooModel: 'purchase.order + picking', fsModel: 'crearAlbaranProveedor', isTpv: false, isPurchase: true },
+  { id: 'purchase_order', label: 'Pedido', title: 'Pedido de compra', serie: '2026/PC', odooModel: 'purchase.order', fsModel: 'crearPedidoProveedor', isTpv: false, isPurchase: true },
+  { id: 'purchase_quotation', label: 'Presupuesto', title: 'Presupuesto de compra', serie: '2026/PRC', odooModel: 'purchase.order (draft)', fsModel: 'crearPresupuestoProveedor', isTpv: false, isPurchase: true },
+  { id: 'purchase_refund', label: 'Devolución', title: 'Devolución de compra', serie: '2026/DC', odooModel: 'account.move (in_refund)', fsModel: 'crearFacturaProveedor (devolución)', isTpv: false, isPurchase: true, isRefund: true },
+];
+
 // Documentos existentes de demostración para "Copiar líneas de documentos existentes" (Ctrl+I)
 export const DEMO_DOCUMENTS = [
   {

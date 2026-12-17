@@ -2587,10 +2587,20 @@ export class OdooClient {
   async savePurchaseDocument(purchaseDoc) {
     if (this.isDemo()) {
       const seq = this.demoPurchaseDocs.length + 230;
-      const prefix = purchaseDoc.docType === 'Albarán Compra' ? 'ALB-C' : 'CMP';
-      const ref = `${prefix}/2026/${String(seq).padStart(4, '0')}`;
+      const typeId = purchaseDoc.typeId || '';
+      const isRefund = typeId === 'purchase_refund' || String(purchaseDoc.docType || '').toLowerCase().includes('devolu');
+      const prefixMap = {
+        purchase_invoice: 'FC',
+        purchase_delivery: 'AC',
+        purchase_order: 'PC',
+        purchase_quotation: 'PRC',
+        purchase_refund: 'DC',
+      };
+      const prefix = prefixMap[typeId] || (purchaseDoc.docType === 'Albarán Compra' ? 'AC' : 'FC');
+      const ref = purchaseDoc.ref || `2026/${prefix}/${String(seq).padStart(4, '0')}`;
+      const sign = isRefund ? -1 : 1;
       const lines = (purchaseDoc.lines || []).map((l) => {
-        const qty = Number(l.qty || 1);
+        const qty = sign * Math.abs(Number(l.qty || 1));
         const price = Number(l.price || 0);
         const discount = Number(l.discount || 0);
         const taxRate = Number(l.taxRate ?? 21);
@@ -2600,17 +2610,25 @@ export class OdooClient {
       const netBase = +lines.reduce((s, l) => s + l.subtotal, 0).toFixed(2);
       const totalVat = +lines.reduce((s, l) => s + l.subtotal * (l.taxRate / 100), 0).toFixed(2);
       const grandTotal = +(netBase + totalVat).toFixed(2);
+      const stateByType = {
+        purchase_invoice: 'Pendiente pago',
+        purchase_delivery: 'Pendiente facturar',
+        purchase_order: 'Pendiente recibir',
+        purchase_quotation: 'Borrador',
+        purchase_refund: 'Devolución registrada',
+      };
       const created = {
         id: `demo-purch-${Date.now()}`,
         ref,
         docNum: ref,
-        docType: purchaseDoc.docType || 'Factura Compra',
+        typeId: typeId || 'purchase_invoice',
+        docType: purchaseDoc.docType || 'Factura de compra',
         isPurchase: true,
         date: purchaseDoc.date || new Date().toISOString().slice(0, 10),
         supplierCode: purchaseDoc.supplierCode || '',
         supplier: purchaseDoc.supplierName || '-',
-        state: purchaseDoc.docType === 'Albarán Compra' ? 'Pendiente facturar' : 'Pendiente pago',
-        paid: false,
+        state: stateByType[typeId] || 'Pendiente pago',
+        paid: isRefund,
         notes: purchaseDoc.notes || '',
         netBase,
         totalVat,
@@ -2618,8 +2636,7 @@ export class OdooClient {
         lines,
       };
       this.demoPurchaseDocs.unshift(created);
-      // Also create a pending supplier receipt in Demo when it's a purchase invoice
-      if (created.docType === 'Factura Compra') {
+      if (typeId === 'purchase_invoice' || (!typeId && created.docType.toLowerCase().includes('factura'))) {
         this.demoSupplierReceipts.unshift({
           id: `rp-${Date.now()}`,
           code: `PAG/2026/${String(this.demoSupplierReceipts.length + 1).padStart(3, '0')}`,
@@ -2641,7 +2658,7 @@ export class OdooClient {
       return this.fs.savePurchaseDocument(purchaseDoc);
     }
 
-    // Odoo Live: purchase.order
+    // Odoo Live: purchase.order or account.move
     const partnerId = Number(purchaseDoc.supplierId || purchaseDoc.supplierCode || 0);
     const orderLines = (purchaseDoc.lines || []).map((l) => [
       0,
@@ -2653,7 +2670,8 @@ export class OdooClient {
         price_unit: Number(l.price || 0),
       },
     ]);
-    return this.executeKw('purchase.order', 'create', [{ partner_id: partnerId, order_line: orderLines }]);
+    const id = await this.executeKw('purchase.order', 'create', [{ partner_id: partnerId, order_line: orderLines }]);
+    return { ref: `PO #${id}`, id };
   }
 
   async getCustomerReceipts() {

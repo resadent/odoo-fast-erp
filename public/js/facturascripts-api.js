@@ -1046,6 +1046,8 @@ export class FacturaScriptsAdapter {
       presupuestoclientes: { header: 'presupuestoclientes', line: 'lineapresupuestoclientes', idField: 'idpresupuesto', docType: 'Presupuesto', isPurchase: false },
       facturaproveedores: { header: 'facturaproveedores', line: 'lineafacturaproveedores', idField: 'idfactura', docType: 'Factura Compra', isPurchase: true },
       albaranproveedores: { header: 'albaranproveedores', line: 'lineaalbaranproveedores', idField: 'idalbaran', docType: 'Albarán Compra', isPurchase: true },
+      pedidoproveedores: { header: 'pedidoproveedores', line: 'lineapedidoproveedores', idField: 'idpedido', docType: 'Pedido Compra', isPurchase: true },
+      presupuestoproveedores: { header: 'presupuestoproveedores', line: 'lineapresupuestoproveedores', idField: 'idpresupuesto', docType: 'Presupuesto Compra', isPurchase: true },
     };
 
     let model = row.sourceModel;
@@ -1640,21 +1642,24 @@ export class FacturaScriptsAdapter {
   }
 
   async getPurchaseDocuments() {
-    const [facRes, albRes] = await Promise.allSettled([
+    const [facRes, albRes, pedRes, preRes] = await Promise.allSettled([
       this.request('GET', 'facturaproveedores', { query: { 'sort[idfactura]': 'DESC', limit: 150 } }),
       this.request('GET', 'albaranproveedores', { query: { 'sort[idalbaran]': 'DESC', limit: 150 } }),
+      this.request('GET', 'pedidoproveedores', { query: { 'sort[idpedido]': 'DESC', limit: 100 } }),
+      this.request('GET', 'presupuestoproveedores', { query: { 'sort[idpresupuesto]': 'DESC', limit: 100 } }),
     ]);
 
     const docs = [];
     if (facRes.status === 'fulfilled' && Array.isArray(facRes.value)) {
       for (const f of facRes.value) {
+        const isRef = Number(f.total || 0) < 0;
         docs.push({
           id: `fprov-${f.idfactura}`,
           sourceModel: 'facturaproveedores',
           sourceId: Number(f.idfactura),
           ref: f.codigo || `FPROV #${f.idfactura}`,
           docNum: f.codigo || `FPROV #${f.idfactura}`,
-          docType: 'Factura Compra',
+          docType: isRef ? 'Devolución Compra' : 'Factura Compra',
           isPurchase: true,
           date: normalizeFsDate(f.fecha),
           supplierCode: f.codproveedor || '',
@@ -1688,29 +1693,89 @@ export class FacturaScriptsAdapter {
         });
       }
     }
+    if (pedRes.status === 'fulfilled' && Array.isArray(pedRes.value)) {
+      for (const p of pedRes.value) {
+        docs.push({
+          id: `pprov-${p.idpedido}`,
+          sourceModel: 'pedidoproveedores',
+          sourceId: Number(p.idpedido),
+          ref: p.codigo || `PPROV #${p.idpedido}`,
+          docNum: p.codigo || `PPROV #${p.idpedido}`,
+          docType: 'Pedido Compra',
+          isPurchase: true,
+          date: normalizeFsDate(p.fecha),
+          supplierCode: p.codproveedor || '',
+          supplier: p.nombre || p.codproveedor || '-',
+          state: p.editable ? 'Pendiente recibir' : 'Recibido',
+          paid: !p.editable,
+          netBase: Number(p.neto || 0),
+          totalVat: Number(p.totaliva || 0),
+          grandTotal: Number(p.total || 0),
+        });
+      }
+    }
+    if (preRes.status === 'fulfilled' && Array.isArray(preRes.value)) {
+      for (const pr of preRes.value) {
+        docs.push({
+          id: `prprov-${pr.idpresupuesto}`,
+          sourceModel: 'presupuestoproveedores',
+          sourceId: Number(pr.idpresupuesto),
+          ref: pr.codigo || `PRPROV #${pr.idpresupuesto}`,
+          docNum: pr.codigo || `PRPROV #${pr.idpresupuesto}`,
+          docType: 'Presupuesto Compra',
+          isPurchase: true,
+          date: normalizeFsDate(pr.fecha),
+          supplierCode: pr.codproveedor || '',
+          supplier: pr.nombre || pr.codproveedor || '-',
+          state: pr.editable ? 'Pendiente' : 'Aprobado',
+          paid: !pr.editable,
+          netBase: Number(pr.neto || 0),
+          totalVat: Number(pr.totaliva || 0),
+          grandTotal: Number(pr.total || 0),
+        });
+      }
+    }
     return docs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
 
   async savePurchaseDocument(purchaseDoc) {
-    const endpoint = purchaseDoc.docType === 'Albarán Compra' ? 'crearAlbaranProveedor' : 'crearFacturaProveedor';
-    const lineas = (purchaseDoc.lines || []).map((l) => ({
-      referencia: l.code || '',
-      descripcion: l.description || l.code || 'Artículo',
-      cantidad: Number(l.qty || 1),
-      pvpunitario: Number(l.price || 0),
-      dtopor: Number(l.discount || 0),
-      codimpuesto: this.codeByRate?.get(Number(l.taxRate ?? 21)) || 'IVA21',
-    }));
+    const typeId = purchaseDoc.typeId || '';
+    const dt = String(purchaseDoc.docType || '').toLowerCase();
+    const isRefund = typeId === 'purchase_refund' || dt.includes('devolu');
+    let endpoint = 'crearFacturaProveedor';
+    if (typeId === 'purchase_delivery' || dt.includes('albar')) endpoint = 'crearAlbaranProveedor';
+    else if (typeId === 'purchase_order' || dt.includes('pedido')) endpoint = 'crearPedidoProveedor';
+    else if (typeId === 'purchase_quotation' || dt.includes('presup')) endpoint = 'crearPresupuestoProveedor';
+
+    const lineas = (purchaseDoc.lines || []).map((l) => {
+      const rawQty = Number(l.qty || 1);
+      return {
+        referencia: l.code || '',
+        descripcion: l.description || l.code || 'Artículo',
+        cantidad: isRefund ? -Math.abs(rawQty) : rawQty,
+        pvpunitario: Number(l.price || 0),
+        dtopor: Number(l.discount || 0),
+        codimpuesto: this.codeByRate?.get(Number(l.taxRate ?? 21)) || 'IVA21',
+      };
+    });
+    const notesText = isRefund
+      ? `[DEVOLUCIÓN DE COMPRA] ${purchaseDoc.notes || ''}`.trim()
+      : (purchaseDoc.notes || '');
     const form = {
       codproveedor: String(purchaseDoc.supplierCode || ''),
       fecha: purchaseDoc.date || new Date().toISOString().slice(0, 10),
-      observaciones: purchaseDoc.notes || '',
+      observaciones: notesText,
       lineas: JSON.stringify(lineas),
     };
     if (this.codalmacen) form.codalmacen = this.codalmacen;
     if (purchaseDoc.codpago) form.codpago = purchaseDoc.codpago;
     const res = await this.request('POST', endpoint, { form });
-    return res?.doc || res?.data || res;
+    const savedDoc = res?.doc || res?.data || res;
+    return {
+      ref: savedDoc?.codigo || `${endpoint} OK`,
+      id: savedDoc?.idfactura || savedDoc?.idalbaran || savedDoc?.idpedido || savedDoc?.idpresupuesto || null,
+      raw: savedDoc,
+    };
   }
 
   async getCustomerReceipts() {

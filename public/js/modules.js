@@ -48,7 +48,7 @@ const MENU_ITEMS = [
     icon: '📦',
     colorClass: 'c-purchases',
     title: 'Compras',
-    desc: 'Registro y consulta de facturas y albaranes de compra a proveedores.',
+    desc: 'Facturas, albaranes, pedidos, presupuestos y devoluciones de compra 100% teclado.',
   },
   {
     id: 'collections',

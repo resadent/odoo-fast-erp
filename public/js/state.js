@@ -134,17 +134,19 @@ export function calculateDocumentTotals(doc) {
   };
 }
 
-export function loadParkedDocuments() {
+export function loadParkedDocuments(mode = 'sales') {
   try {
-    const raw = localStorage.getItem(STORAGE_PARKED_KEY);
+    const key = mode === 'purchases' ? `${STORAGE_PARKED_KEY}_purchases` : STORAGE_PARKED_KEY;
+    const raw = localStorage.getItem(key);
     if (raw) return JSON.parse(raw);
   } catch {}
   return [];
 }
 
-export function saveParkedDocuments(list) {
+export function saveParkedDocuments(list, mode = 'sales') {
   try {
-    localStorage.setItem(STORAGE_PARKED_KEY, JSON.stringify(list));
+    const key = mode === 'purchases' ? `${STORAGE_PARKED_KEY}_purchases` : STORAGE_PARKED_KEY;
+    localStorage.setItem(key, JSON.stringify(list));
   } catch {}
 }
 

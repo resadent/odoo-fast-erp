@@ -1,5 +1,5 @@
 // Todos los modales apilables 100% navegables por teclado (F4, F5, F6, Ctrl+H, F10, F11, F12, F1, Esc)
-import { DOC_TYPES } from './demo-data.js';
+import { DOC_TYPES, PURCHASE_DOC_TYPES } from './demo-data.js';
 import { formatMoney, parseLocaleNumber } from './state.js';
 
 function escHtml(str) {
@@ -178,16 +178,17 @@ export class ModalManager {
   }
 
   // 1. SELECTOR DE TIPO DE DOCUMENTO ("Elija un documento")
-  openDocTypeSelector(currentTypeId, customTitle = null) {
+  openDocTypeSelector(currentTypeId, customTitle = null, docTypesList = DOC_TYPES) {
+    const list = Array.isArray(docTypesList) && docTypesList.length > 0 ? docTypesList : DOC_TYPES;
     return new Promise((resolve) => {
       let selectedIdx = Math.max(
         0,
-        DOC_TYPES.findIndex((d) => d.id === currentTypeId)
+        list.findIndex((d) => d.id === currentTypeId)
       );
 
       const renderList = (el) => {
         const useFs = this.odoo.isFacturaScripts();
-        el.innerHTML = DOC_TYPES.map(
+        el.innerHTML = list.map(
           (d, i) => `
           <li class="doc-selector-item ${i === selectedIdx ? 'selected' : ''}" data-idx="${i}">
             <span>${i + 1}. ${escHtml(d.label)} — ${escHtml(d.title)}</span>
@@ -212,7 +213,7 @@ export class ModalManager {
         footerHtml: `
           <div class="modal-hints">
             <span><kbd>↑</kbd><kbd>↓</kbd> Elegir</span>
-            <span><kbd>1</kbd>-<kbd>6</kbd> Acceso directo</span>
+            <span><kbd>1</kbd>-<kbd>${list.length}</kbd> Acceso directo</span>
             <span><kbd>Intro</kbd> Abrir</span>
             <span><kbd>Esc</kbd> Cancelar</span>
           </div>
@@ -221,27 +222,30 @@ export class ModalManager {
         onKeyDown: (e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
-            selectedIdx = (selectedIdx + 1) % DOC_TYPES.length;
+            selectedIdx = (selectedIdx + 1) % list.length;
             renderList(ul);
             return true;
           }
           if (e.key === 'ArrowUp') {
             e.preventDefault();
-            selectedIdx = (selectedIdx - 1 + DOC_TYPES.length) % DOC_TYPES.length;
+            selectedIdx = (selectedIdx - 1 + list.length) % list.length;
             renderList(ul);
             return true;
           }
-          if (/^[1-6]$/.test(e.key)) {
-            e.preventDefault();
-            e.stopPropagation();
-            const chosen = DOC_TYPES[Number(e.key) - 1];
-            setTimeout(() => done(chosen), 0);
-            return true;
+          if (/^[1-9]$/.test(e.key)) {
+            const numIdx = Number(e.key) - 1;
+            if (numIdx >= 0 && numIdx < list.length) {
+              e.preventDefault();
+              e.stopPropagation();
+              const chosen = list[numIdx];
+              setTimeout(() => done(chosen), 0);
+              return true;
+            }
           }
           if (e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
-            const chosen = DOC_TYPES[selectedIdx];
+            const chosen = list[selectedIdx];
             setTimeout(() => done(chosen), 0);
             return true;
           }
@@ -260,11 +264,170 @@ export class ModalManager {
       ul.addEventListener('click', (e) => {
         const li = e.target.closest('.doc-selector-item');
         if (!li) return;
-        done(DOC_TYPES[Number(li.dataset.idx)]);
+        done(list[Number(li.dataset.idx)]);
       });
       modal.backdrop.querySelector('#btn-sel-doc-ok').addEventListener('click', () => {
-        done(DOC_TYPES[selectedIdx]);
+        done(list[selectedIdx]);
       });
+    });
+  }
+
+  // 2b. CONSULTA DE PROVEEDORES (F4 en modo Compras)
+  async openSupplierLookup(initialQuery = '') {
+    const allSuppliers = await this.odoo.getSuppliers();
+    return new Promise((resolve) => {
+      let filtered = [...allSuppliers];
+      let selectedIdx = 0;
+      let resolved = false;
+      let vtable = null;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (vtable) vtable.destroy();
+        modal.close();
+        resolve(val);
+      };
+
+      const applyFilter = (q) => {
+        const n = normalizeSearchText(q);
+        filtered = !n
+          ? [...allSuppliers]
+          : allSuppliers.filter(
+              (s) =>
+                normalizeSearchText(s.code).includes(n) ||
+                normalizeSearchText(s.name).includes(n) ||
+                normalizeSearchText(s.vat).includes(n) ||
+                normalizeSearchText(s.phone).includes(n)
+            );
+        selectedIdx = 0;
+        if (vtable) vtable.setData(filtered, selectedIdx, 'Sin proveedores coincidentes.');
+        updateDetail();
+      };
+
+      const updateDetail = () => {
+        const s = filtered[selectedIdx];
+        const det = modal.backdrop.querySelector('#sup-lkp-detail');
+        if (!det) return;
+        if (!s) {
+          det.innerHTML = `<div style="color:var(--slate-500)">Sin selección</div>`;
+          return;
+        }
+        det.innerHTML = `
+          <div class="detail-card">
+            <h4>Datos Fiscales y Contacto</h4>
+            <div class="kv-grid">
+              <span class="k">Código:</span><span class="v">${escHtml(s.code)}</span>
+              <span class="k">CIF/NIF:</span><span class="v">${escHtml(s.vat || '-')}</span>
+              <span class="k">Teléfono:</span><span class="v">${escHtml(s.phone || '-')}</span>
+              <span class="k">Email:</span><span class="v">${escHtml(s.email || '-')}</span>
+            </div>
+          </div>
+          <div class="detail-card">
+            <h4>Condiciones y Saldo</h4>
+            <div class="kv-grid">
+              <span class="k">Forma Pago:</span><span class="v">${escHtml(s.paymentTerm || '-')}</span>
+              <span class="k">Subcuenta:</span><span class="v">${escHtml(s.codsubcuenta || '-')}</span>
+              <span class="k">Saldo Acreedor:</span><span class="v">${formatMoney(s.balance || 0)} €</span>
+              <span class="k">Ciudad:</span><span class="v">${escHtml(s.city || '-')}</span>
+            </div>
+          </div>
+        `;
+      };
+
+      const buildRowHtml = (s, idx, selIdx) => `
+        <tr class="${idx === selIdx ? 'selected' : ''}" data-idx="${idx}">
+          <td><strong>${escHtml(s.code)}</strong></td>
+          <td title="${escHtml(s.name)}">${escHtml(s.name)}</td>
+          <td>${escHtml(s.vat || '-')}</td>
+          <td>${escHtml(s.paymentTerm || '-')}</td>
+          <td class="num"><strong>${formatMoney(s.balance || 0)} €</strong></td>
+        </tr>`;
+
+      const moveSelection = (next) => {
+        if (filtered.length === 0) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = Math.max(0, Math.min(filtered.length - 1, next));
+        if (vtable) vtable.setSelected(prevIdx, selectedIdx);
+        updateDetail();
+      };
+
+      const modal = this.createModal({
+        id: 'supplier-lookup',
+        title: `Consulta de Proveedores (${allSuppliers.length}) — F4`,
+        size: 'lg',
+        bodyHtml: `
+          <div class="lookup-search-bar">
+            <input type="text" id="sup-lkp-search" placeholder="Filtrar por código, nombre, CIF o teléfono…" value="${escHtml(initialQuery)}" autocomplete="off" />
+          </div>
+          <div class="lookup-table-wrap" style="height:260px">
+            <table class="lookup-table virtual">
+              <thead>
+                <tr>
+                  <th style="width:90px">CÓDIGO</th>
+                  <th>PROVEEDOR / RAZÓN SOCIAL</th>
+                  <th style="width:105px">CIF/NIF</th>
+                  <th style="width:120px">FORMA PAGO</th>
+                  <th class="num" style="width:100px">SALDO €</th>
+                </tr>
+              </thead>
+              <tbody id="sup-lkp-tbody"></tbody>
+            </table>
+          </div>
+          <div class="detail-pane" id="sup-lkp-detail"></div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            <span><kbd>Intro</kbd> Seleccionar proveedor</span>
+            <span><kbd>Esc</kbd> Cancelar</span>
+          </div>
+          <div>
+            <button type="button" class="btn btn-primary" id="btn-sup-lkp-ok">Seleccionar (Intro)</button>
+            <button type="button" class="btn" id="btn-sup-lkp-close">Cancelar (Esc)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(selectedIdx + 1); return true; }
+          if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(selectedIdx - 1); return true; }
+          if (e.key === 'PageDown') { e.preventDefault(); moveSelection(selectedIdx + 10); return true; }
+          if (e.key === 'PageUp') { e.preventDefault(); moveSelection(selectedIdx - 10); return true; }
+          if (e.key === 'Enter' && filtered[selectedIdx]) {
+            e.preventDefault();
+            done(filtered[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            if (vtable) vtable.destroy();
+            resolve(null);
+          }
+        },
+      });
+
+      const searchInp = modal.backdrop.querySelector('#sup-lkp-search');
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      const tbody = modal.backdrop.querySelector('#sup-lkp-tbody');
+      vtable = createVirtualTable({ tableWrap, tbody, colCount: 5, rowHeight: 27, overscan: 8, buildRowHtml });
+      applyFilter(initialQuery);
+
+      searchInp.addEventListener('input', () => applyFilter(searchInp.value));
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
+      });
+      tbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        done(filtered[Number(tr.dataset.idx)]);
+      });
+      modal.backdrop.querySelector('#btn-sup-lkp-ok').addEventListener('click', () => done(filtered[selectedIdx] || null));
+      modal.backdrop.querySelector('#btn-sup-lkp-close').addEventListener('click', () => done(null));
+      requestAnimationFrame(() => searchInp.focus());
     });
   }
 
@@ -2084,6 +2247,134 @@ export class ModalManager {
 
       modal.backdrop.querySelector('#btn-pdf-print').addEventListener('click', printFrame);
       modal.backdrop.querySelector('#btn-pdf-close').addEventListener('click', () => done(null));
+    });
+  }
+
+  // 11b. BUSCAR DOCUMENTOS DE COMPRA (F2 en modo Compras)
+  async openSearchPurchaseDocsModal() {
+    const docs = await this.odoo.getPurchaseDocuments();
+    return new Promise((resolve) => {
+      let filtered = [...docs];
+      let selectedIdx = 0;
+      let resolved = false;
+      let vtable = null;
+
+      const done = (val) => {
+        if (resolved) return;
+        resolved = true;
+        if (vtable) vtable.destroy();
+        modal.close();
+        resolve(val);
+      };
+
+      const buildRowHtml = (d, i, selIdx) => `
+        <tr class="${i === selIdx ? 'selected' : ''}" data-idx="${i}">
+          <td><strong>${escHtml(d.ref)}</strong></td>
+          <td>${escHtml(d.docType || 'Compra')}</td>
+          <td>${escHtml(d.date || '-')}</td>
+          <td title="${escHtml(d.supplier || '-')}">${escHtml(d.supplier || '-')}</td>
+          <td style="font-weight:700;color:${d.paid ? '#15803d' : '#b45309'}">${escHtml(d.state || '-')}</td>
+          <td class="num"><strong>${formatMoney(d.grandTotal || 0)} €</strong></td>
+        </tr>`;
+
+      const applyFilter = (q) => {
+        const n = normalizeSearchText(q);
+        filtered = !n
+          ? [...docs]
+          : docs.filter(
+              (d) =>
+                normalizeSearchText(d.ref).includes(n) ||
+                normalizeSearchText(d.supplier).includes(n) ||
+                normalizeSearchText(d.docType).includes(n)
+            );
+        selectedIdx = 0;
+        if (vtable) vtable.setData(filtered, selectedIdx, 'Sin documentos de compra registrados.');
+      };
+
+      const moveSelection = (next) => {
+        if (filtered.length === 0) return;
+        const prevIdx = selectedIdx;
+        selectedIdx = Math.max(0, Math.min(filtered.length - 1, next));
+        if (vtable) vtable.setSelected(prevIdx, selectedIdx);
+      };
+
+      const modal = this.createModal({
+        id: 'search-purchase-docs',
+        title: `Documentos de Compra (${docs.length}) — F2`,
+        size: 'lg',
+        bodyHtml: `
+          <div class="lookup-search-bar">
+            <input type="text" id="spdocs-search" placeholder="Filtrar por número, tipo o proveedor…" autocomplete="off" />
+          </div>
+          <div class="lookup-table-wrap" style="height:310px">
+            <table class="lookup-table virtual">
+              <thead>
+                <tr>
+                  <th style="width:130px">NÚMERO</th>
+                  <th style="width:130px">TIPO</th>
+                  <th style="width:92px">FECHA</th>
+                  <th>PROVEEDOR</th>
+                  <th style="width:125px">ESTADO</th>
+                  <th class="num" style="width:105px">TOTAL €</th>
+                </tr>
+              </thead>
+              <tbody id="spdocs-tbody"></tbody>
+            </table>
+          </div>
+        `,
+        footerHtml: `
+          <div class="modal-hints">
+            <span><kbd>↑</kbd><kbd>↓</kbd> Mover</span>
+            <span><kbd>Intro</kbd> / <kbd>Ctrl+V</kbd> Ver documento completo</span>
+            <span><kbd>Esc</kbd> Cerrar</span>
+          </div>
+          <div>
+            <button type="button" class="btn btn-primary" id="btn-spdocs-view">Ver doc. (Intro)</button>
+            <button type="button" class="btn" id="btn-spdocs-close">Cerrar (Esc)</button>
+          </div>
+        `,
+        onKeyDown: (e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(selectedIdx + 1); return true; }
+          if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(selectedIdx - 1); return true; }
+          if ((e.key === 'Enter' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v')) && filtered[selectedIdx]) {
+            e.preventDefault();
+            this.openDocumentViewerModal(filtered[selectedIdx]);
+            return true;
+          }
+          return false;
+        },
+        onAfterClose: () => {
+          if (!resolved) {
+            resolved = true;
+            if (vtable) vtable.destroy();
+            resolve(null);
+          }
+        },
+      });
+
+      const searchInp = modal.backdrop.querySelector('#spdocs-search');
+      const tableWrap = modal.backdrop.querySelector('.lookup-table-wrap');
+      const tbody = modal.backdrop.querySelector('#spdocs-tbody');
+      vtable = createVirtualTable({ tableWrap, tbody, colCount: 6, rowHeight: 27, overscan: 8, buildRowHtml });
+      applyFilter('');
+
+      searchInp.addEventListener('input', () => applyFilter(searchInp.value));
+      tbody.addEventListener('click', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        moveSelection(Number(tr.dataset.idx));
+      });
+      tbody.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        const item = filtered[Number(tr.dataset.idx)];
+        if (item) this.openDocumentViewerModal(item);
+      });
+      modal.backdrop.querySelector('#btn-spdocs-view').addEventListener('click', () => {
+        if (filtered[selectedIdx]) this.openDocumentViewerModal(filtered[selectedIdx]);
+      });
+      modal.backdrop.querySelector('#btn-spdocs-close').addEventListener('click', () => done(null));
+      requestAnimationFrame(() => searchInp.focus());
     });
   }
 

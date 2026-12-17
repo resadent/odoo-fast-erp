@@ -1,5 +1,5 @@
 // Aplicación principal Odoo FastERP — Control total por teclado, rejilla editable y sincronización Odoo
-import { DOC_TYPES } from './demo-data.js';
+import { DOC_TYPES, PURCHASE_DOC_TYPES } from './demo-data.js';
 import { OdooClient } from './odoo-api.js';
 import {
   createEmptyLine,
@@ -20,9 +20,14 @@ const keyboard = new KeyboardManager();
 const modals = new ModalManager(keyboard, odoo);
 
 let doc = null;
-let parkedDocs = loadParkedDocuments();
+let salesDoc = null;
+let purchaseDoc = null;
+let activeDocMode = 'sales'; // 'sales' | 'purchases'
+const isPurchaseMode = () => activeDocMode === 'purchases';
+let parkedDocs = loadParkedDocuments('sales');
 let currentView = 'login';
 let salesInitialized = false;
+let purchasesInitialized = false;
 
 // Referencias DOM
 const dom = {
@@ -47,6 +52,12 @@ const dom = {
   lblCustomerVat: document.getElementById('lbl-customer-vat'),
   lblCustomerAddr: document.getElementById('lbl-customer-addr'),
   lblCustomerTariff: document.getElementById('lbl-customer-tariff'),
+  lblTariffKey: document.getElementById('lbl-tariff-key'),
+  kbdTariff: document.getElementById('kbd-tariff'),
+  lblPartyField: document.getElementById('lbl-party-field'),
+  thPriceCol: document.getElementById('th-price-col'),
+  hkPartyLabel: document.getElementById('hk-party-label'),
+  hkHistLabel: document.getElementById('hk-hist-label'),
   btnChangeTariff: document.getElementById('btn-change-tariff'),
   lblCustomerDto: document.getElementById('lbl-customer-dto'),
   lblCustomerPayterm: document.getElementById('lbl-customer-payterm'),
@@ -137,9 +148,15 @@ function updateParkedBadge() {
 }
 
 async function initNewDocument(docType, openSelectorFirst = false) {
-  let chosenType = docType;
+  const isPurch = isPurchaseMode();
+  const typesList = isPurch ? PURCHASE_DOC_TYPES : DOC_TYPES;
+  let chosenType = docType || typesList[0];
   if (openSelectorFirst) {
-    const picked = await modals.openDocTypeSelector(doc?.type?.id || 'simplified');
+    const picked = await modals.openDocTypeSelector(
+      doc?.type?.id || (isPurch ? 'purchase_invoice' : 'simplified'),
+      isPurch ? 'Elija un documento de Compra — Compras' : 'Elija un documento — Facturación Comercial',
+      typesList
+    );
     if (!picked) {
       if (doc) focusCurrentCell();
       return;
@@ -148,18 +165,22 @@ async function initNewDocument(docType, openSelectorFirst = false) {
   }
 
   let defaultCustomer = null;
-  try {
-    const customers = await odoo.getCustomers();
-    if (chosenType.isTpv) {
-      defaultCustomer =
-        customers.find((c) => c.code === odoo.config.defaultCustomerCode) || customers[0] || null;
+  if (!isPurch) {
+    try {
+      const customers = await odoo.getCustomers();
+      if (chosenType.isTpv) {
+        defaultCustomer =
+          customers.find((c) => c.code === odoo.config.defaultCustomerCode) || customers[0] || null;
+      }
+    } catch (err) {
+      showToast(`Aviso cargando clientes: ${err?.message || String(err)}`, 'warn');
     }
-  } catch (err) {
-    showToast(`Aviso cargando clientes: ${err?.message || String(err)}`, 'warn');
   }
 
   const nextNum = odoo.getNextDemoNumber(chosenType.id);
   doc = createNewDocument(chosenType, nextNum, defaultCustomer);
+  if (isPurch) purchaseDoc = doc;
+  else salesDoc = doc;
   renderAll();
   requestAnimationFrame(() => {
     dom.inpCustomerCode.focus();
@@ -177,18 +198,37 @@ function renderAll() {
 }
 
 function renderHeader() {
+  const isPurch = isPurchaseMode();
+  if (viewEls?.sales) {
+    viewEls.sales.classList.toggle('purchase-mode', isPurch);
+  }
   dom.docTypeBadge.textContent = doc.type.label.toUpperCase();
-  dom.docTypeBadge.classList.toggle('tpv', doc.type.isTpv);
+  dom.docTypeBadge.classList.toggle('tpv', Boolean(doc.type.isTpv));
+  dom.docTypeBadge.classList.toggle('refund', Boolean(doc.type.isRefund));
   dom.docTypeTitle.textContent = doc.type.title;
   dom.docOdooModel.textContent = odoo.isFacturaScripts()
     ? `FacturaScripts: ${doc.type.fsModel || doc.type.odooModel}`
     : `Odoo: ${doc.type.odooModel}`;
-  dom.hkFinalizeLabel.textContent = doc.type.isTpv ? 'Cobrar (TPV)' : 'Cerrar Doc';
+  dom.hkFinalizeLabel.textContent = isPurch
+    ? 'Guardar Compra'
+    : doc.type.isTpv
+      ? 'Cobrar (TPV)'
+      : 'Cerrar Doc';
 
-  dom.wrapDeliveryDate.classList.toggle('hidden', doc.type.isTpv);
+  if (dom.lblPartyField) {
+    dom.lblPartyField.innerHTML = isPurch ? 'PROVEEDOR <kbd>F4</kbd>' : 'CLIENTE <kbd>F4</kbd>';
+  }
+  if (dom.hkPartyLabel) dom.hkPartyLabel.textContent = isPurch ? 'Proveedor' : 'Cliente';
+  if (dom.hkHistLabel) dom.hkHistLabel.textContent = isPurch ? 'Hist. Compras' : 'Hist. Cli/Art';
+  if (dom.thPriceCol) dom.thPriceCol.textContent = isPurch ? 'COSTE €' : 'PRECIO €';
+  if (dom.lblTariffKey) dom.lblTariffKey.textContent = isPurch ? 'Subcuenta:' : 'Tarifa:';
+  if (dom.kbdTariff) dom.kbdTariff.classList.toggle('hidden', isPurch);
+
+  dom.wrapDeliveryDate.classList.toggle('hidden', Boolean(doc.type.isTpv));
 
   dom.inpCustomerCode.value = doc.customer?.code || '';
-  dom.lblCustomerName.textContent = doc.customer?.name || 'Pulse F4 para elegir cliente...';
+  dom.lblCustomerName.textContent =
+    doc.customer?.name || (isPurch ? 'Pulse F4 para elegir proveedor...' : 'Pulse F4 para elegir cliente...');
   dom.inpDocSerie.value = doc.serie;
   dom.inpDocNumber.value = odoo.isDemo() ? String(doc.number).padStart(4, '0') : 'AUTO';
   dom.inpDocDate.value = doc.date;
@@ -197,20 +237,22 @@ function renderHeader() {
   if (doc.customer) {
     dom.lblCustomerVat.textContent = doc.customer.vat || '—';
     dom.lblCustomerAddr.textContent = `${doc.customer.address || ''} ${doc.customer.city || ''}`.trim() || '—';
-    dom.lblCustomerTariff.textContent = doc.pricelistName || doc.customer.pricelistName || 'General';
+    dom.lblCustomerTariff.textContent = isPurch
+      ? (doc.customer.codsubcuenta || '400')
+      : (doc.pricelistName || doc.customer.pricelistName || 'General');
     dom.lblCustomerDto.textContent = `${formatMoney(doc.globalDiscount)}%`;
     dom.lblCustomerPayterm.textContent = doc.paymentTerm || 'Contado';
     dom.lblCustomerBalance.textContent = `${formatMoney(doc.customer.balance)} €`;
   } else {
     dom.lblCustomerVat.textContent = '—';
     dom.lblCustomerAddr.textContent = '—';
-    dom.lblCustomerTariff.textContent = doc.pricelistName || '—';
+    dom.lblCustomerTariff.textContent = isPurch ? '—' : (doc.pricelistName || '—');
     dom.lblCustomerDto.textContent = '0,00%';
     dom.lblCustomerPayterm.textContent = '—';
     dom.lblCustomerBalance.textContent = '0,00 €';
   }
   if (dom.btnChangeTariff) {
-    dom.btnChangeTariff.classList.toggle('overridden', Boolean(doc.pricelistOverridden));
+    dom.btnChangeTariff.classList.toggle('overridden', !isPurch && Boolean(doc.pricelistOverridden));
   }
 }
 
@@ -439,7 +481,7 @@ function updateActiveProductBanner() {
   dom.lblActiveProductMeta.innerHTML = `
     ${stockBadge}
     <span>Coste: <strong>${formatMoney(line.cost)} €</strong></span>
-    <span><kbd>Ctrl+H</kbd> Hist. Cliente</span>
+    <span><kbd>Ctrl+H</kbd> ${isPurchaseMode() ? 'Hist. Compras' : 'Hist. Cliente'}</span>
     <span><kbd>Ctrl+F5</kbd> Modificar Coste</span>
   `;
 }
@@ -500,13 +542,16 @@ function getPriceForCustomer(product, customer) {
 
 function applyProductToLine(row, product) {
   const line = doc.lines[row];
-  const matchedTariff = getTariffForCustomer(product, doc.customer);
+  const isPurch = isPurchaseMode();
+  const matchedTariff = isPurch ? null : getTariffForCustomer(product, doc.customer);
   line.productId = product.id;
   line.code = product.code;
   line.description = product.name;
   line.qty = line.qty > 0 ? line.qty : 1;
-  line.price = matchedTariff ? matchedTariff.price : product.price;
-  line.discount = matchedTariff?.lineDiscount || 0;
+  line.price = isPurch
+    ? Number(product.cost || product.price || 0)
+    : (matchedTariff ? matchedTariff.price : product.price);
+  line.discount = isPurch ? 0 : (matchedTariff?.lineDiscount || 0);
   line.taxRate = product.taxRate ?? 21;
   line.codimpuesto = product.codimpuesto || null;
   line.cost = Number(product.cost || 0);
@@ -694,8 +739,20 @@ function deleteLine(idx) {
   selectRow(doc.activeLineIndex);
 }
 
-// SELECCIÓN DE CLIENTE (F4 en Cliente o F3 desde cualquier sitio)
+// SELECCIÓN DE CLIENTE / PROVEEDOR (F4 o F3 desde cualquier sitio)
 async function selectCustomerFlow(initialQuery = '') {
+  if (isPurchaseMode()) {
+    const chosenSup = await modals.openSupplierLookup(initialQuery);
+    if (!chosenSup) {
+      dom.inpCustomerCode.focus();
+      return;
+    }
+    applyCustomerToDoc(chosenSup);
+    dom.inpDocSerie.focus();
+    dom.inpDocSerie.select();
+    return;
+  }
+
   const chosen = await modals.openCustomerLookup(initialQuery);
   if (!chosen) {
     dom.inpCustomerCode.focus();
@@ -732,6 +789,10 @@ function applyCustomerToDoc(customer) {
 // CAMBIAR TARIFA ACTIVA DEL DOCUMENTO (Ctrl + T)
 async function changeTariffFlow() {
   if (!doc) return;
+  if (isPurchaseMode()) {
+    showToast('En Compras se aplica el coste de proveedor (sin tarifa de venta).', 'info');
+    return;
+  }
   let tariffs = [];
   try {
     tariffs = await odoo.ensurePricelistsLoaded();
@@ -799,9 +860,20 @@ async function changeTariffFlow() {
   focusCurrentCell();
 }
 
-// HISTÓRICO DE VENTAS CLIENTE + ARTÍCULO (Ctrl + H)
+// HISTÓRICO DE VENTAS CLIENTE + ARTÍCULO / HISTÓRICO DE COMPRAS (Ctrl + H)
 async function openClientArticleHistoryFlow() {
   const line = doc.lines[doc.activeLineIndex];
+  if (isPurchaseMode()) {
+    if (!line || (!line.productId && !line.code)) {
+      showToast('Sitúate sobre una línea con artículo para consultar su histórico de compras (Ctrl+H).', 'warn');
+      return;
+    }
+    await modals.openProductPurchaseHistory(
+      { id: line.productId ?? line.code, code: line.code, name: line.description }
+    );
+    focusCurrentCell();
+    return;
+  }
   if (!doc.customer) {
     showToast('Primero selecciona un cliente (F3 / F4).', 'warn');
     return;
@@ -968,6 +1040,48 @@ function toggleCostMode() {
 // CERRAR / COBRAR DOCUMENTO (F10)
 async function finalizeDocumentFlow() {
   const validLines = doc.lines.filter((l) => l.productId || l.code);
+  if (isPurchaseMode()) {
+    if (!doc.customer) {
+      showToast('Debes seleccionar un proveedor antes de guardar el documento de compra.', 'warn');
+      dom.inpCustomerCode.focus();
+      return;
+    }
+    if (validLines.length === 0) {
+      showToast('Añade al menos un artículo antes de guardar la compra (F10).', 'warn');
+      focusCell(0, 'code');
+      return;
+    }
+    const docData = await modals.openDocDataModal(doc);
+    if (!docData) {
+      focusCurrentCell();
+      return;
+    }
+    Object.assign(doc, docData);
+    renderHeader();
+    renderTotalsAndCostBar();
+    try {
+      showToast('Guardando documento de compra...', 'info');
+      const saved = await odoo.savePurchaseDocument({
+        typeId: doc.type.id,
+        docType: doc.type.title,
+        ref: `${doc.serie}/${String(doc.number).padStart(4, '0')}`,
+        supplierCode: doc.customer.codproveedor || doc.customer.code,
+        supplierId: doc.customer.id,
+        supplierName: doc.customer.name,
+        codpago: doc.customer.codpago || '',
+        date: doc.date,
+        notes: doc.notes || '',
+        lines: validLines,
+      });
+      showToast(`Documento de compra ${saved?.ref || doc.type.label} guardado correctamente.`, 'success');
+      await initNewDocument(doc.type, true);
+    } catch (err) {
+      showToast(`Error guardando compra: ${err?.message || String(err)}`, 'error');
+      focusCurrentCell();
+    }
+    return;
+  }
+
   if (!doc.customer) {
     showToast('Debes seleccionar un cliente antes de cerrar el documento.', 'warn');
     dom.inpCustomerCode.focus();
@@ -1213,9 +1327,11 @@ function printDocument(record, format = 'a4', unvalued = false) {
 // CAMBIAR EL TIPO DEL DOCUMENTO ABIERTO CONSERVANDO SUS LÍNEAS (Ctrl+F11)
 async function convertDocumentTypeFlow() {
   if (!doc) return;
+  const isPurch = isPurchaseMode();
   const picked = await modals.openDocTypeSelector(
     doc.type.id,
-    'Cambiar tipo del documento abierto — Ctrl+F11'
+    isPurch ? 'Cambiar tipo del documento de compra — Ctrl+F11' : 'Cambiar tipo del documento abierto — Ctrl+F11',
+    isPurch ? PURCHASE_DOC_TYPES : DOC_TYPES
   );
   if (!picked || picked.id === doc.type.id) {
     focusCurrentCell();
@@ -1256,13 +1372,15 @@ async function parkedDocsFlow() {
   if (res.action === 'park') {
     const totals = calculateDocumentTotals(doc);
     parkedDocs.unshift({ ...JSON.parse(JSON.stringify(doc)), savedTotal: totals.grandTotal });
-    saveParkedDocuments(parkedDocs);
+    saveParkedDocuments(parkedDocs, activeDocMode);
     showToast('Documento aparcado correctamente (Ctrl+A para recuperar).', 'success');
     await initNewDocument(doc.type, false);
   } else if (res.action === 'recall') {
     const [recalled] = parkedDocs.splice(res.idx, 1);
-    saveParkedDocuments(parkedDocs);
+    saveParkedDocuments(parkedDocs, activeDocMode);
     doc = recalled;
+    if (isPurchaseMode()) purchaseDoc = doc;
+    else salesDoc = doc;
     renderAll();
     showToast('Documento recuperado.', 'success');
     focusCurrentCell();
@@ -1317,11 +1435,11 @@ dom.inpCustomerCode.addEventListener('keydown', async (e) => {
       await selectCustomerFlow('');
       return;
     }
-    const customers = await odoo.getCustomers();
-    const exact = customers.find((c) => c.code.toLowerCase() === val.toLowerCase());
+    const list = isPurchaseMode() ? await odoo.getSuppliers() : await odoo.getCustomers();
+    const exact = list.find((c) => c.code.toLowerCase() === val.toLowerCase());
     if (exact) {
       applyCustomerToDoc(exact);
-      if (doc.type.isTpv) focusCell(doc.activeLineIndex, 'code');
+      if (!isPurchaseMode() && doc.type.isTpv) focusCell(doc.activeLineIndex, 'code');
       else {
         dom.inpDocSerie.focus();
         dom.inpDocSerie.select();
@@ -1424,13 +1542,17 @@ keyboard.setGlobalHandler(async (e) => {
       return;
     }
   }
-  if (currentView !== 'sales') {
+  if (currentView !== 'sales' && currentView !== 'purchases') {
     modules.handleKeyDown(currentView, e);
     return;
   }
   if (e.key === 'F2') {
-    const picked = await modals.openSearchDocsModal();
-    await reprintPickedDocument(picked);
+    if (isPurchaseMode()) {
+      await modals.openSearchPurchaseDocsModal();
+    } else {
+      const picked = await modals.openSearchDocsModal();
+      await reprintPickedDocument(picked);
+    }
     focusCurrentCell();
     return;
   }
@@ -1574,18 +1696,20 @@ async function navigateTo(view, opts = {}) {
   }
   currentView = view;
 
+  const isDocWorkspace = view === 'sales' || view === 'purchases';
+
   viewEls.login.classList.toggle('hidden', view !== 'login');
   viewEls.menu.classList.toggle('hidden', view !== 'menu');
-  viewEls.sales.classList.toggle('hidden', view !== 'sales');
+  viewEls.sales.classList.toggle('hidden', !isDocWorkspace);
   viewEls.module.classList.toggle(
     'hidden',
-    !['customers', 'suppliers', 'purchases', 'collections', 'payments'].includes(view)
+    !['customers', 'suppliers', 'collections', 'payments'].includes(view)
   );
 
   if (btnHomeMenu) {
     btnHomeMenu.classList.toggle('hidden', view === 'login' || view === 'menu');
   }
-  salesOnlyBtns.forEach((btn) => btn.classList.toggle('hidden', view !== 'sales'));
+  salesOnlyBtns.forEach((btn) => btn.classList.toggle('hidden', !isDocWorkspace));
 
   if (view === 'login') {
     await modules.renderLogin(() => {
@@ -1601,23 +1725,48 @@ async function navigateTo(view, opts = {}) {
   }
 
   if (view === 'sales') {
+    activeDocMode = 'sales';
+    parkedDocs = loadParkedDocuments('sales');
+    if (salesDoc) doc = salesDoc;
     if (!salesInitialized) {
       await initNewDocument(DOC_TYPES[1], false);
       salesInitialized = true;
       if (!opts.skipSelector) {
-        const picked = await modals.openDocTypeSelector('invoice');
+        const picked = await modals.openDocTypeSelector('invoice', 'Elija un documento — Facturación Comercial', DOC_TYPES);
         if (picked) {
           await initNewDocument(picked, false);
         }
       }
     }
     if (opts.customer && doc) {
-      doc.customer = opts.customer;
-      if (opts.customer.pricelistId) {
-        doc.activeTariffId = opts.customer.pricelistId;
-        doc.activeTariffName = opts.customer.pricelistName || '';
-      }
+      applyCustomerToDoc(opts.customer);
+      focusCell(0, 'code');
+    } else if (doc) {
       renderAll();
+    }
+    return;
+  }
+
+  if (view === 'purchases') {
+    activeDocMode = 'purchases';
+    parkedDocs = loadParkedDocuments('purchases');
+    if (purchaseDoc) doc = purchaseDoc;
+    if (!purchasesInitialized) {
+      await initNewDocument(PURCHASE_DOC_TYPES[0], false);
+      purchasesInitialized = true;
+      if (!opts.skipSelector) {
+        const picked = await modals.openDocTypeSelector(
+          'purchase_invoice',
+          'Elija un documento de Compra — Compras',
+          PURCHASE_DOC_TYPES
+        );
+        if (picked) {
+          await initNewDocument(picked, false);
+        }
+      }
+    }
+    if (opts.newWithSupplier && doc) {
+      applyCustomerToDoc(opts.newWithSupplier);
       focusCell(0, 'code');
     } else if (doc) {
       renderAll();
@@ -1627,7 +1776,6 @@ async function navigateTo(view, opts = {}) {
 
   if (view === 'customers') return modules.renderCustomers(opts);
   if (view === 'suppliers') return modules.renderSuppliers(opts);
-  if (view === 'purchases') return modules.renderPurchases(opts);
   if (view === 'collections') return modules.renderCollections(opts);
   if (view === 'payments') return modules.renderPayments(opts);
 }
@@ -1662,8 +1810,12 @@ document.getElementById('hotkey-bar').addEventListener('click', async (e) => {
   if (!btn) return;
   const action = btn.dataset.action;
   if (action === 'search-docs') {
-    const picked = await modals.openSearchDocsModal();
-    await reprintPickedDocument(picked);
+    if (isPurchaseMode()) {
+      await modals.openSearchPurchaseDocsModal();
+    } else {
+      const picked = await modals.openSearchDocsModal();
+      await reprintPickedDocument(picked);
+    }
   } else if (action === 'lookup-customer') {
     await selectCustomerFlow('');
   } else if (action === 'context-f4') {

@@ -63,7 +63,7 @@
 
         <div class="header-grid">
           <div class="field-group col-client-code">
-            <label for="inp-customer-code">CLIENTE <kbd>F4</kbd></label>
+            <label for="inp-customer-code" id="lbl-party-field">CLIENTE <kbd>F4</kbd></label>
             <div class="input-with-btn">
               <input type="text" id="inp-customer-code" autocomplete="off" placeholder="Cód./nombre o F4" />
               <button type="button" class="mini-lookup-btn" id="btn-lookup-customer" tabindex="-1" title="Consultar clientes (F4)">🔍</button>
@@ -99,7 +99,7 @@
         <div class="customer-subbar" id="customer-subbar">
           <span><strong>CIF:</strong> <span id="lbl-customer-vat">—</span></span>
           <span><strong>Dirección:</strong> <span id="lbl-customer-addr">—</span></span>
-          <span><strong>Tarifa:</strong> <button type="button" class="tariff-link" id="btn-change-tariff" tabindex="-1" title="Cambiar tarifa activa (Ctrl+T)"><span id="lbl-customer-tariff">—</span> <kbd>Ctrl+T</kbd></button></span>
+          <span><strong id="lbl-tariff-key">Tarifa:</strong> <button type="button" class="tariff-link" id="btn-change-tariff" tabindex="-1" title="Cambiar tarifa activa (Ctrl+T)"><span id="lbl-customer-tariff">—</span> <kbd id="kbd-tariff">Ctrl+T</kbd></button></span>
           <span><strong>Dto. Cli.:</strong> <span id="lbl-customer-dto">0,00%</span></span>
           <span><strong>Forma Pago:</strong> <span id="lbl-customer-payterm">—</span></span>
           <span><strong>Saldo:</strong> <span id="lbl-customer-balance">0,00 €</span></span>
@@ -143,7 +143,7 @@
             <th class="col-desc">DESCRIPCIÓN</th>
             <th class="col-qty num">CANTIDAD</th>
             <th class="col-cost num cost-col hidden">COSTE €</th>
-            <th class="col-price num">PRECIO €</th>
+            <th class="col-price num" id="th-price-col">PRECIO €</th>
             <th class="col-dto num">DTO.%</th>
             <th class="col-tax num">IVA%</th>
             <th class="col-margin num cost-col hidden">MARGEN</th>
@@ -205,7 +205,7 @@
         <kbd>F2</kbd><span>Buscar Docs</span>
       </button>
       <button type="button" class="hk-btn" data-action="lookup-customer">
-        <kbd>F3</kbd><span>Cliente</span>
+        <kbd>F3</kbd><span id="hk-party-label">Cliente</span>
       </button>
       <button type="button" class="hk-btn accent" data-action="context-f4">
         <kbd>F4</kbd><span>Consulta</span>
@@ -214,7 +214,7 @@
         <kbd>Ctrl+F5</kbd><span>Coste / Margen</span>
       </button>
       <button type="button" class="hk-btn" data-action="client-product-history">
-        <kbd>Ctrl+H</kbd><span>Hist. Cli/Art</span>
+        <kbd>Ctrl+H</kbd><span id="hk-hist-label">Hist. Cli/Art</span>
       </button>
       <button type="button" class="hk-btn" data-action="copy-doc-lines" title="Copiar líneas de documentos existentes (Ctrl+I)">
         <kbd>Ctrl+I</kbd><span>Copiar Líneas</span>
