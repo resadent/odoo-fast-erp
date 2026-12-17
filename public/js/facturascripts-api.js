@@ -1492,4 +1492,292 @@ export class FacturaScriptsAdapter {
       };
     });
   }
+
+  async getUsers() {
+    try {
+      const [usersRes, agentsRes] = await Promise.allSettled([
+        this.request('GET', 'users', { query: { limit: 100 } }),
+        this.request('GET', 'agentes', { query: { limit: 100 } }),
+      ]);
+      const list = [];
+      const seen = new Set();
+      if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value)) {
+        for (const u of usersRes.value) {
+          if (u.enabled === false) continue;
+          const nick = String(u.nick || '').trim();
+          if (!nick || seen.has(nick.toLowerCase())) continue;
+          seen.add(nick.toLowerCase());
+          list.push({
+            username: nick,
+            name: nick,
+            role: u.admin ? 'Administrador FS' : 'Usuario FS',
+            pin: '',
+            source: 'facturascripts',
+          });
+        }
+      }
+      if (agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value)) {
+        for (const a of agentsRes.value) {
+          if (a.debaja) continue;
+          const name = String(a.nombre || '').trim();
+          const uname = name || String(a.codagente || '').trim();
+          if (!uname || seen.has(uname.toLowerCase())) continue;
+          seen.add(uname.toLowerCase());
+          list.push({
+            username: uname,
+            name: name || uname,
+            role: 'Agente FS',
+            pin: '',
+            source: 'facturascripts',
+          });
+        }
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  async saveCustomer(data) {
+    const form = {
+      nombre: String(data.name || '').trim(),
+      razonsocial: String(data.commercialName || data.name || '').trim(),
+      cifnif: String(data.vat || '').trim(),
+      telefono1: String(data.phone || '').trim(),
+      email: String(data.email || '').trim(),
+      observaciones: String(data.notes || '').trim(),
+    };
+    if (data.pricelistId) form.codtarifa = String(data.pricelistId);
+    if (data.codpago) form.codpago = String(data.codpago);
+
+    const existingCode = String(data.codcliente || data.code || '').trim();
+    let res;
+    if (data.isEdit && existingCode) {
+      res = await this.request('PUT', `clientes/${encodeURIComponent(existingCode)}`, { form });
+    } else {
+      if (existingCode) form.codcliente = existingCode;
+      res = await this.request('POST', 'clientes', { form });
+    }
+    this.client.cachedCustomers = null;
+    return res?.data || res;
+  }
+
+  async getSuppliers(forceRefresh = false) {
+    if (!forceRefresh && this.client.cachedSuppliers) {
+      return this.client.cachedSuppliers;
+    }
+    const [provs, contacts, payMethods, subcuentas] = await Promise.all([
+      this.getAllPaginated('proveedores'),
+      this.getAllPaginated('contactos').catch(() => []),
+      this.getAllPaginated('formapagos').catch(() => []),
+      this.request('GET', 'subcuentas', { query: { 'filter[codcuenta]': '400', limit: 1000 } }).catch(() => []),
+    ]);
+
+    const contactById = new Map();
+    for (const ct of contacts) contactById.set(Number(ct.idcontacto), ct);
+    const payNames = new Map();
+    for (const pm of payMethods) payNames.set(pm.codpago, pm.descripcion || pm.codpago);
+    const subByCode = new Map();
+    for (const sc of Array.isArray(subcuentas) ? subcuentas : []) {
+      const code = String(sc.codsubcuenta || '').trim();
+      if (!code) continue;
+      // Keep latest exercise or sum
+      const prev = subByCode.get(code) || 0;
+      // Supplier balance owed is negative saldo in PGC (haber - debe)
+      subByCode.set(code, +(prev + (Number(sc.haber || 0) - Number(sc.debe || 0))).toFixed(2));
+    }
+
+    this.client.cachedSuppliers = provs
+      .filter((p) => !p.debaja)
+      .map((p) => {
+        const ct = contactById.get(Number(p.idcontacto)) || null;
+        const codSub = String(p.codsubcuenta || '').trim();
+        return {
+          id: p.codproveedor,
+          code: p.codproveedor,
+          codproveedor: p.codproveedor,
+          name: p.razonsocial || p.nombre || `Proveedor ${p.codproveedor}`,
+          commercialName: p.nombre || p.razonsocial || '',
+          vat: p.cifnif || '',
+          address: ct?.direccion || '',
+          city: ct?.ciudad || '',
+          zip: ct?.codpostal || '',
+          province: ct?.provincia || '',
+          phone: p.telefono1 || p.telefono2 || ct?.telefono1 || '',
+          email: p.email || ct?.email || '',
+          codpago: p.codpago || '',
+          paymentTerm: (p.codpago && payNames.get(p.codpago)) || p.codpago || 'Contado',
+          codsubcuenta: codSub,
+          balance: codSub && subByCode.has(codSub) ? subByCode.get(codSub) : 0,
+          notes: (p.observaciones || '').trim(),
+          active: true,
+        };
+      });
+    return this.client.cachedSuppliers;
+  }
+
+  async saveSupplier(data) {
+    const form = {
+      nombre: String(data.commercialName || data.name || '').trim(),
+      razonsocial: String(data.name || '').trim(),
+      cifnif: String(data.vat || '').trim(),
+      telefono1: String(data.phone || '').trim(),
+      email: String(data.email || '').trim(),
+      observaciones: String(data.notes || '').trim(),
+    };
+    if (data.codpago) form.codpago = String(data.codpago);
+
+    const existingCode = String(data.codproveedor || data.code || '').trim();
+    let res;
+    if (data.isEdit && existingCode) {
+      res = await this.request('PUT', `proveedores/${encodeURIComponent(existingCode)}`, { form });
+    } else {
+      if (existingCode) form.codproveedor = existingCode;
+      res = await this.request('POST', 'proveedores', { form });
+    }
+    this.client.cachedSuppliers = null;
+    return res?.data || res;
+  }
+
+  async getPurchaseDocuments() {
+    const [facRes, albRes] = await Promise.allSettled([
+      this.request('GET', 'facturaproveedores', { query: { 'sort[idfactura]': 'DESC', limit: 150 } }),
+      this.request('GET', 'albaranproveedores', { query: { 'sort[idalbaran]': 'DESC', limit: 150 } }),
+    ]);
+
+    const docs = [];
+    if (facRes.status === 'fulfilled' && Array.isArray(facRes.value)) {
+      for (const f of facRes.value) {
+        docs.push({
+          id: `fprov-${f.idfactura}`,
+          sourceModel: 'facturaproveedores',
+          sourceId: Number(f.idfactura),
+          ref: f.codigo || `FPROV #${f.idfactura}`,
+          docNum: f.codigo || `FPROV #${f.idfactura}`,
+          docType: 'Factura Compra',
+          isPurchase: true,
+          date: normalizeFsDate(f.fecha),
+          supplierCode: f.codproveedor || '',
+          supplier: f.nombre || f.codproveedor || '-',
+          state: f.pagada ? 'Pagada' : 'Pendiente pago',
+          paid: Boolean(f.pagada),
+          netBase: Number(f.neto || 0),
+          totalVat: Number(f.totaliva || 0),
+          grandTotal: Number(f.total || 0),
+        });
+      }
+    }
+    if (albRes.status === 'fulfilled' && Array.isArray(albRes.value)) {
+      for (const a of albRes.value) {
+        docs.push({
+          id: `aprov-${a.idalbaran}`,
+          sourceModel: 'albaranproveedores',
+          sourceId: Number(a.idalbaran),
+          ref: a.codigo || `APROV #${a.idalbaran}`,
+          docNum: a.codigo || `APROV #${a.idalbaran}`,
+          docType: 'Albarán Compra',
+          isPurchase: true,
+          date: normalizeFsDate(a.fecha),
+          supplierCode: a.codproveedor || '',
+          supplier: a.nombre || a.codproveedor || '-',
+          state: a.editable ? 'Pendiente facturar' : 'Facturado',
+          paid: !a.editable,
+          netBase: Number(a.neto || 0),
+          totalVat: Number(a.totaliva || 0),
+          grandTotal: Number(a.total || 0),
+        });
+      }
+    }
+    return docs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }
+
+  async savePurchaseDocument(purchaseDoc) {
+    const endpoint = purchaseDoc.docType === 'Albarán Compra' ? 'crearAlbaranProveedor' : 'crearFacturaProveedor';
+    const lineas = (purchaseDoc.lines || []).map((l) => ({
+      referencia: l.code || '',
+      descripcion: l.description || l.code || 'Artículo',
+      cantidad: Number(l.qty || 1),
+      pvpunitario: Number(l.price || 0),
+      dtopor: Number(l.discount || 0),
+      codimpuesto: this.codeByRate?.get(Number(l.taxRate ?? 21)) || 'IVA21',
+    }));
+    const form = {
+      codproveedor: String(purchaseDoc.supplierCode || ''),
+      fecha: purchaseDoc.date || new Date().toISOString().slice(0, 10),
+      observaciones: purchaseDoc.notes || '',
+      lineas: JSON.stringify(lineas),
+    };
+    if (this.codalmacen) form.codalmacen = this.codalmacen;
+    if (purchaseDoc.codpago) form.codpago = purchaseDoc.codpago;
+    const res = await this.request('POST', endpoint, { form });
+    return res?.doc || res?.data || res;
+  }
+
+  async getCustomerReceipts() {
+    const [receipts, customers, payMethods] = await Promise.all([
+      this.request('GET', 'reciboclientes', { query: { 'sort[idrecibo]': 'DESC', limit: 300 } }).catch(() => []),
+      this.client.cachedCustomers ? Promise.resolve(this.client.cachedCustomers) : this.getCustomers().catch(() => []),
+      this.getAllPaginated('formapagos').catch(() => []),
+    ]);
+    const custMap = new Map((customers || []).map((c) => [String(c.codcliente || c.code), c.name]));
+    const payMap = new Map((payMethods || []).map((p) => [p.codpago, p.descripcion || p.codpago]));
+
+    return (Array.isArray(receipts) ? receipts : []).map((r) => ({
+      id: r.idrecibo,
+      code: r.codigofactura ? `${r.codigofactura} #${r.numero || 1}` : `REC #${r.idrecibo}`,
+      docRef: r.codigofactura || `FAC #${r.idfactura || ''}`,
+      customerCode: r.codcliente || '',
+      customerName: custMap.get(String(r.codcliente || '')) || r.codcliente || '-',
+      date: normalizeFsDate(r.fecha),
+      dueDate: normalizeFsDate(r.vencimiento),
+      amount: Number(r.importe || 0),
+      paid: Boolean(r.pagado),
+      paidDate: normalizeFsDate(r.fechapago),
+      codpago: r.codpago || '',
+      paymentMethod: (r.codpago && payMap.get(r.codpago)) || r.codpago || '-',
+    }));
+  }
+
+  async markCustomerReceiptPaid(receipt, paymentInfo = {}) {
+    const today = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+    const form = { pagado: 1, fechapago: today };
+    if (paymentInfo.codpago) form.codpago = paymentInfo.codpago;
+    const res = await this.request('PUT', `reciboclientes/${encodeURIComponent(receipt.id)}`, { form });
+    this.client.customerStatusCache?.clear();
+    return res?.data || res;
+  }
+
+  async getSupplierReceipts() {
+    const [receipts, suppliers, payMethods] = await Promise.all([
+      this.request('GET', 'reciboproveedores', { query: { 'sort[idrecibo]': 'DESC', limit: 300 } }).catch(() => []),
+      this.client.cachedSuppliers ? Promise.resolve(this.client.cachedSuppliers) : this.getSuppliers().catch(() => []),
+      this.getAllPaginated('formapagos').catch(() => []),
+    ]);
+    const supMap = new Map((suppliers || []).map((s) => [String(s.codproveedor || s.code), s.name]));
+    const payMap = new Map((payMethods || []).map((p) => [p.codpago, p.descripcion || p.codpago]));
+
+    return (Array.isArray(receipts) ? receipts : []).map((r) => ({
+      id: r.idrecibo,
+      code: r.codigofactura ? `${r.codigofactura} #${r.numero || 1}` : `PAG #${r.idrecibo}`,
+      docRef: r.codigofactura || `FPROV #${r.idfactura || ''}`,
+      supplierCode: r.codproveedor || '',
+      supplierName: supMap.get(String(r.codproveedor || '')) || r.codproveedor || '-',
+      date: normalizeFsDate(r.fecha),
+      dueDate: normalizeFsDate(r.vencimiento),
+      amount: Number(r.importe || 0),
+      paid: Boolean(r.pagado),
+      paidDate: normalizeFsDate(r.fechapago),
+      codpago: r.codpago || '',
+      paymentMethod: (r.codpago && payMap.get(r.codpago)) || r.codpago || '-',
+    }));
+  }
+
+  async markSupplierReceiptPaid(receipt, paymentInfo = {}) {
+    const today = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+    const form = { pagado: 1, fechapago: today };
+    if (paymentInfo.codpago) form.codpago = paymentInfo.codpago;
+    const res = await this.request('PUT', `reciboproveedores/${encodeURIComponent(receipt.id)}`, { form });
+    this.client.cachedSuppliers = null;
+    return res?.data || res;
+  }
 }

@@ -7,6 +7,11 @@ import {
   DEMO_PAYMENT_METHODS,
   DEMO_COMPANY,
   DEMO_DOCUMENTS,
+  DEMO_USERS,
+  DEMO_SUPPLIERS,
+  DEMO_PURCHASE_DOCUMENTS,
+  DEMO_CUSTOMER_RECEIPTS,
+  DEMO_SUPPLIER_RECEIPTS,
   DOC_TYPES,
 } from './demo-data.js';
 import { FacturaScriptsAdapter } from './facturascripts-api.js';
@@ -26,6 +31,7 @@ export class OdooClient {
     this.verifactuStatus = { checked: false, installed: false, modules: [] };
     this.modelFieldsCache = new Map();
     this.cachedCustomers = null;
+    this.cachedSuppliers = null;
     this.cachedProducts = null;
     this.cachedPricelists = [];
     this.cachedPaymentMethods = null;
@@ -36,7 +42,13 @@ export class OdooClient {
     this._preloadPromise = null;
     this._customersPromise = null;
     this._productsPromise = null;
+    this.activeFastErpUser = null;
     this.companyInfo = { ...DEMO_COMPANY };
+    this.demoCustomers = DEMO_CUSTOMERS.map((c) => ({ ...c }));
+    this.demoSuppliers = DEMO_SUPPLIERS.map((s) => ({ ...s }));
+    this.demoPurchaseDocs = DEMO_PURCHASE_DOCUMENTS.map((d) => ({ ...d, lines: (d.lines || []).map((l) => ({ ...l })) }));
+    this.demoCustomerReceipts = DEMO_CUSTOMER_RECEIPTS.map((r) => ({ ...r }));
+    this.demoSupplierReceipts = DEMO_SUPPLIER_RECEIPTS.map((r) => ({ ...r }));
     this.demoSalesHistory = [...DEMO_SALES_HISTORY];
     this.fs = new FacturaScriptsAdapter(this);
   }
@@ -60,6 +72,8 @@ export class OdooClient {
       disableVerifactu: true, // Sin VeriFactu hasta 2028
       defaultCustomerCode: '000001',
       showKeystrokeHud: true,
+      lastFastErpUser: 'admin',
+      fastErpUsers: JSON.stringify(DEMO_USERS),
     };
   }
 
@@ -125,6 +139,10 @@ export class OdooClient {
       `fsCodSerie=${clean(cfg.fsCodSerie)}`,
       `fsCodSerieSimplified=${clean(cfg.fsCodSerieSimplified)}`,
       `fsAutoEmitInvoice=${b(cfg.fsAutoEmitInvoice)}`,
+      '',
+      '[users]',
+      `lastFastErpUser=${clean(cfg.lastFastErpUser)}`,
+      `fastErpUsers=${clean(cfg.fastErpUsers)}`,
       '',
     ].join('\n');
   }
@@ -658,7 +676,7 @@ export class OdooClient {
 
   async getCustomers(forceRefresh = false) {
     if (this.isDemo()) {
-      return DEMO_CUSTOMERS;
+      return this.demoCustomers;
     }
     if (this.isFacturaScripts()) {
       return this.fs.getCustomers(forceRefresh);
@@ -1983,6 +2001,25 @@ export class OdooClient {
       const targetNum = String(row.docNum || '').trim();
       const targetUpper = targetNum.toUpperCase();
       const targetParts = targetUpper.split('/').filter(Boolean);
+      const matchedPurch = this.demoPurchaseDocs.find((d) => String(d.ref || d.docNum || '').trim().toUpperCase() === targetUpper);
+      if (matchedPurch) {
+        return {
+          ref: matchedPurch.ref,
+          docType: matchedPurch.docType || 'Factura Compra',
+          isPurchase: true,
+          date: matchedPurch.date || row.date || '',
+          partyLabel: 'Proveedor',
+          partyCode: matchedPurch.supplierCode || '',
+          partyName: matchedPurch.supplier || row.supplier || '-',
+          partyVat: '',
+          state: matchedPurch.state || (matchedPurch.paid ? 'Pagada' : 'Pendiente'),
+          notes: matchedPurch.notes || '',
+          lines: (matchedPurch.lines || []).map((l) => ({ ...l })),
+          netBase: Number(matchedPurch.netBase || 0),
+          totalVat: Number(matchedPurch.totalVat || 0),
+          grandTotal: Number(matchedPurch.grandTotal || 0),
+        };
+      }
       const saved = this.getDemoSavedDocuments().map((d, i) => this._normalizeLocalSavedDoc(d, i));
       const allDocs = [...saved, ...DEMO_DOCUMENTS];
 
@@ -2265,6 +2302,458 @@ export class OdooClient {
     }
 
     return null;
+  }
+
+  // ===== USUARIOS FASTERP & MÓDULOS AMPLIADOS =====
+
+  getLocalFastErpUsers() {
+    try {
+      const parsed = JSON.parse(this.config.fastErpUsers || '[]');
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((u) => ({
+          username: String(u.username || '').trim(),
+          name: String(u.name || u.username || '').trim(),
+          role: String(u.role || 'Operador').trim(),
+          pin: String(u.pin ?? ''),
+          source: 'local',
+        })).filter((u) => u.username);
+      }
+    } catch {}
+    return DEMO_USERS.map((u) => ({ ...u, source: 'local' }));
+  }
+
+  async getFastErpUsers() {
+    const localUsers = this.getLocalFastErpUsers();
+    if (!this.isFacturaScripts()) return localUsers;
+    try {
+      const fsUsers = await this.fs.getUsers();
+      const merged = [...localUsers];
+      const seen = new Set(localUsers.map((u) => u.username.toLowerCase()));
+      for (const u of fsUsers) {
+        if (!seen.has(u.username.toLowerCase())) {
+          seen.add(u.username.toLowerCase());
+          merged.push(u);
+        }
+      }
+      return merged;
+    } catch {
+      return localUsers;
+    }
+  }
+
+  async saveFastErpUsers(users) {
+    const cleanList = (users || [])
+      .map((u) => ({
+        username: String(u.username || '').trim(),
+        name: String(u.name || u.username || '').trim(),
+        role: String(u.role || 'Operador').trim(),
+        pin: String(u.pin ?? ''),
+      }))
+      .filter((u) => u.username);
+    this.config.fastErpUsers = JSON.stringify(cleanList.length > 0 ? cleanList : DEMO_USERS);
+    await this.saveConfig(this.config);
+    return cleanList;
+  }
+
+  async setActiveFastErpUser(user) {
+    this.activeFastErpUser = user || null;
+    if (user) {
+      this.companyInfo.user = user.name || user.username;
+      if (this.config.lastFastErpUser !== user.username) {
+        this.config.lastFastErpUser = user.username;
+        this.saveConfig(this.config).catch(() => {});
+      }
+    }
+  }
+
+  async saveCustomer(data) {
+    if (this.isDemo()) {
+      const existingIdx = data.isEdit
+        ? this.demoCustomers.findIndex((c) => String(c.code) === String(data.code) || String(c.id) === String(data.id))
+        : -1;
+      if (existingIdx >= 0) {
+        this.demoCustomers[existingIdx] = {
+          ...this.demoCustomers[existingIdx],
+          name: data.name || this.demoCustomers[existingIdx].name,
+          commercialName: data.commercialName || data.name || this.demoCustomers[existingIdx].commercialName,
+          vat: data.vat ?? this.demoCustomers[existingIdx].vat,
+          address: data.address ?? this.demoCustomers[existingIdx].address,
+          city: data.city ?? this.demoCustomers[existingIdx].city,
+          phone: data.phone ?? this.demoCustomers[existingIdx].phone,
+          email: data.email ?? this.demoCustomers[existingIdx].email,
+          paymentTerm: data.paymentTerm || this.demoCustomers[existingIdx].paymentTerm,
+          notes: data.notes ?? this.demoCustomers[existingIdx].notes,
+        };
+        return this.demoCustomers[existingIdx];
+      }
+      const nextId = Math.max(0, ...this.demoCustomers.map((c) => Number(c.id) || 0)) + 1;
+      const newCode = data.code || String(2300 + nextId).padStart(6, '0');
+      const created = {
+        id: nextId,
+        code: newCode,
+        name: data.name || `Cliente ${newCode}`,
+        commercialName: data.commercialName || data.name || '',
+        vat: data.vat || '',
+        address: data.address || '',
+        city: data.city || '',
+        zip: data.zip || '',
+        province: data.province || '',
+        phone: data.phone || '',
+        email: data.email || '',
+        pricelistId: data.pricelistId || 1,
+        pricelistName: data.pricelistName || 'Tarifa 1 (General)',
+        discount: Number(data.discount || 0),
+        earlyPayDiscount: 0,
+        paymentTerm: data.paymentTerm || 'Contado',
+        balance: 0,
+        pendingDeliveryTotal: 0,
+        pendingDeliveryCount: 0,
+        lastDeliveryDate: '-',
+        notes: data.notes || '',
+        active: true,
+      };
+      this.demoCustomers.unshift(created);
+      return created;
+    }
+
+    if (this.isFacturaScripts()) {
+      return this.fs.saveCustomer(data);
+    }
+
+    // Odoo Live
+    const vals = {
+      name: data.name || '',
+      vat: data.vat || false,
+      phone: data.phone || false,
+      email: data.email || false,
+      street: data.address || false,
+      city: data.city || false,
+      comment: data.notes || false,
+      customer_rank: 1,
+    };
+    if (data.code) vals.ref = data.code;
+    if (data.isEdit && data.id) {
+      await this.executeKw('res.partner', 'write', [[Number(data.id)], vals]);
+    } else {
+      await this.executeKw('res.partner', 'create', [vals]);
+    }
+    this.cachedCustomers = null;
+    return vals;
+  }
+
+  async getSuppliers(forceRefresh = false) {
+    if (this.isDemo()) {
+      return this.demoSuppliers;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getSuppliers(forceRefresh);
+    }
+    if (!forceRefresh && this.cachedSuppliers) return this.cachedSuppliers;
+    try {
+      const partners = await this.executeKw(
+        'res.partner',
+        'search_read',
+        [[['supplier_rank', '>', 0]]],
+        { fields: ['id', 'ref', 'name', 'vat', 'street', 'city', 'zip', 'phone', 'email', 'comment', 'credit'], limit: 500, order: 'name asc' }
+      );
+      this.cachedSuppliers = (partners || []).map((p) => ({
+        id: p.id,
+        code: p.ref || String(p.id),
+        codproveedor: p.ref || String(p.id),
+        name: p.name || '',
+        commercialName: p.name || '',
+        vat: p.vat || '',
+        address: p.street || '',
+        city: p.city || '',
+        zip: p.zip || '',
+        phone: p.phone || '',
+        email: p.email || '',
+        paymentTerm: 'Transferencia',
+        balance: Number(p.credit || 0),
+        notes: p.comment || '',
+        active: true,
+      }));
+      return this.cachedSuppliers;
+    } catch {
+      return [];
+    }
+  }
+
+  async saveSupplier(data) {
+    if (this.isDemo()) {
+      const existingIdx = data.isEdit
+        ? this.demoSuppliers.findIndex((s) => String(s.code) === String(data.code) || String(s.id) === String(data.id))
+        : -1;
+      if (existingIdx >= 0) {
+        this.demoSuppliers[existingIdx] = {
+          ...this.demoSuppliers[existingIdx],
+          name: data.name || this.demoSuppliers[existingIdx].name,
+          commercialName: data.commercialName || data.name || this.demoSuppliers[existingIdx].commercialName,
+          vat: data.vat ?? this.demoSuppliers[existingIdx].vat,
+          address: data.address ?? this.demoSuppliers[existingIdx].address,
+          city: data.city ?? this.demoSuppliers[existingIdx].city,
+          phone: data.phone ?? this.demoSuppliers[existingIdx].phone,
+          email: data.email ?? this.demoSuppliers[existingIdx].email,
+          paymentTerm: data.paymentTerm || this.demoSuppliers[existingIdx].paymentTerm,
+          notes: data.notes ?? this.demoSuppliers[existingIdx].notes,
+        };
+        return this.demoSuppliers[existingIdx];
+      }
+      const nextId = Math.max(0, ...this.demoSuppliers.map((s) => Number(s.id) || 0)) + 1;
+      const newCode = data.code || String(nextId).padStart(4, '0');
+      const created = {
+        id: nextId,
+        code: newCode,
+        codproveedor: newCode,
+        name: data.name || `Proveedor ${newCode}`,
+        commercialName: data.commercialName || data.name || '',
+        vat: data.vat || '',
+        address: data.address || '',
+        city: data.city || '',
+        zip: '',
+        province: '',
+        phone: data.phone || '',
+        email: data.email || '',
+        paymentTerm: data.paymentTerm || 'Transferencia',
+        codsubcuenta: '',
+        balance: 0,
+        notes: data.notes || '',
+        active: true,
+      };
+      this.demoSuppliers.unshift(created);
+      return created;
+    }
+
+    if (this.isFacturaScripts()) {
+      return this.fs.saveSupplier(data);
+    }
+
+    const vals = {
+      name: data.name || '',
+      vat: data.vat || false,
+      phone: data.phone || false,
+      email: data.email || false,
+      street: data.address || false,
+      city: data.city || false,
+      comment: data.notes || false,
+      supplier_rank: 1,
+    };
+    if (data.code) vals.ref = data.code;
+    if (data.isEdit && data.id) {
+      await this.executeKw('res.partner', 'write', [[Number(data.id)], vals]);
+    } else {
+      await this.executeKw('res.partner', 'create', [vals]);
+    }
+    this.cachedSuppliers = null;
+    return vals;
+  }
+
+  async getPurchaseDocuments() {
+    if (this.isDemo()) {
+      return [...this.demoPurchaseDocs].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getPurchaseDocuments();
+    }
+    try {
+      const moves = await this.executeKw(
+        'account.move',
+        'search_read',
+        [[['move_type', '=', 'in_invoice']]],
+        { fields: ['id', 'name', 'invoice_date', 'partner_id', 'state', 'payment_state', 'amount_untaxed', 'amount_tax', 'amount_total'], limit: 150, order: 'invoice_date desc, id desc' }
+      );
+      return (moves || []).map((m) => ({
+        id: `in-${m.id}`,
+        sourceModel: 'account.move',
+        sourceId: m.id,
+        ref: m.name || `FPROV #${m.id}`,
+        docNum: m.name || `FPROV #${m.id}`,
+        docType: 'Factura Compra',
+        isPurchase: true,
+        date: m.invoice_date || '',
+        supplierCode: Array.isArray(m.partner_id) ? String(m.partner_id[0]) : '',
+        supplier: Array.isArray(m.partner_id) ? m.partner_id[1] : '-',
+        state: m.payment_state === 'paid' ? 'Pagada' : 'Pendiente pago',
+        paid: m.payment_state === 'paid',
+        netBase: Number(m.amount_untaxed || 0),
+        totalVat: Number(m.amount_tax || 0),
+        grandTotal: Number(m.amount_total || 0),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async savePurchaseDocument(purchaseDoc) {
+    if (this.isDemo()) {
+      const seq = this.demoPurchaseDocs.length + 230;
+      const prefix = purchaseDoc.docType === 'Albarán Compra' ? 'ALB-C' : 'CMP';
+      const ref = `${prefix}/2026/${String(seq).padStart(4, '0')}`;
+      const lines = (purchaseDoc.lines || []).map((l) => {
+        const qty = Number(l.qty || 1);
+        const price = Number(l.price || 0);
+        const discount = Number(l.discount || 0);
+        const taxRate = Number(l.taxRate ?? 21);
+        const subtotal = +(qty * price * (1 - discount / 100)).toFixed(2);
+        return { ...l, qty, price, discount, taxRate, subtotal };
+      });
+      const netBase = +lines.reduce((s, l) => s + l.subtotal, 0).toFixed(2);
+      const totalVat = +lines.reduce((s, l) => s + l.subtotal * (l.taxRate / 100), 0).toFixed(2);
+      const grandTotal = +(netBase + totalVat).toFixed(2);
+      const created = {
+        id: `demo-purch-${Date.now()}`,
+        ref,
+        docNum: ref,
+        docType: purchaseDoc.docType || 'Factura Compra',
+        isPurchase: true,
+        date: purchaseDoc.date || new Date().toISOString().slice(0, 10),
+        supplierCode: purchaseDoc.supplierCode || '',
+        supplier: purchaseDoc.supplierName || '-',
+        state: purchaseDoc.docType === 'Albarán Compra' ? 'Pendiente facturar' : 'Pendiente pago',
+        paid: false,
+        notes: purchaseDoc.notes || '',
+        netBase,
+        totalVat,
+        grandTotal,
+        lines,
+      };
+      this.demoPurchaseDocs.unshift(created);
+      // Also create a pending supplier receipt in Demo when it's a purchase invoice
+      if (created.docType === 'Factura Compra') {
+        this.demoSupplierReceipts.unshift({
+          id: `rp-${Date.now()}`,
+          code: `PAG/2026/${String(this.demoSupplierReceipts.length + 1).padStart(3, '0')}`,
+          docRef: created.ref,
+          supplierCode: created.supplierCode,
+          supplierName: created.supplier,
+          date: created.date,
+          dueDate: created.date,
+          amount: created.grandTotal,
+          paid: false,
+          paidDate: '',
+          paymentMethod: 'Transferencia',
+        });
+      }
+      return created;
+    }
+
+    if (this.isFacturaScripts()) {
+      return this.fs.savePurchaseDocument(purchaseDoc);
+    }
+
+    // Odoo Live: purchase.order
+    const partnerId = Number(purchaseDoc.supplierId || purchaseDoc.supplierCode || 0);
+    const orderLines = (purchaseDoc.lines || []).map((l) => [
+      0,
+      0,
+      {
+        product_id: Number(l.productId) || false,
+        name: l.description || l.code || 'Artículo',
+        product_qty: Number(l.qty || 1),
+        price_unit: Number(l.price || 0),
+      },
+    ]);
+    return this.executeKw('purchase.order', 'create', [{ partner_id: partnerId, order_line: orderLines }]);
+  }
+
+  async getCustomerReceipts() {
+    if (this.isDemo()) {
+      return [...this.demoCustomerReceipts].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getCustomerReceipts();
+    }
+    try {
+      const moves = await this.executeKw(
+        'account.move',
+        'search_read',
+        [[['move_type', '=', 'out_invoice'], ['state', '=', 'posted']]],
+        { fields: ['id', 'name', 'partner_id', 'invoice_date', 'invoice_date_due', 'amount_total', 'amount_residual', 'payment_state'], limit: 200, order: 'invoice_date desc' }
+      );
+      return (moves || []).map((m) => ({
+        id: m.id,
+        code: m.name || `FAC #${m.id}`,
+        docRef: m.name || '',
+        customerCode: Array.isArray(m.partner_id) ? String(m.partner_id[0]) : '',
+        customerName: Array.isArray(m.partner_id) ? m.partner_id[1] : '-',
+        date: m.invoice_date || '',
+        dueDate: m.invoice_date_due || m.invoice_date || '',
+        amount: Number(m.amount_residual || m.amount_total || 0),
+        paid: m.payment_state === 'paid',
+        paidDate: m.payment_state === 'paid' ? m.invoice_date : '',
+        paymentMethod: 'Odoo',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async markCustomerReceiptPaid(receipt, paymentInfo = {}) {
+    if (this.isDemo()) {
+      const item = this.demoCustomerReceipts.find((r) => String(r.id) === String(receipt.id));
+      if (item) {
+        item.paid = true;
+        item.paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+        if (paymentInfo.paymentMethod) item.paymentMethod = paymentInfo.paymentMethod;
+        const cust = this.demoCustomers.find((c) => String(c.code) === String(item.customerCode));
+        if (cust) cust.balance = Math.max(0, +(Number(cust.balance || 0) - Number(item.amount || 0)).toFixed(2));
+      }
+      return item;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.markCustomerReceiptPaid(receipt, paymentInfo);
+    }
+    return { ok: true };
+  }
+
+  async getSupplierReceipts() {
+    if (this.isDemo()) {
+      return [...this.demoSupplierReceipts].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.getSupplierReceipts();
+    }
+    try {
+      const moves = await this.executeKw(
+        'account.move',
+        'search_read',
+        [[['move_type', '=', 'in_invoice'], ['state', '=', 'posted']]],
+        { fields: ['id', 'name', 'partner_id', 'invoice_date', 'invoice_date_due', 'amount_total', 'amount_residual', 'payment_state'], limit: 200, order: 'invoice_date desc' }
+      );
+      return (moves || []).map((m) => ({
+        id: m.id,
+        code: m.name || `FPROV #${m.id}`,
+        docRef: m.name || '',
+        supplierCode: Array.isArray(m.partner_id) ? String(m.partner_id[0]) : '',
+        supplierName: Array.isArray(m.partner_id) ? m.partner_id[1] : '-',
+        date: m.invoice_date || '',
+        dueDate: m.invoice_date_due || m.invoice_date || '',
+        amount: Number(m.amount_residual || m.amount_total || 0),
+        paid: m.payment_state === 'paid',
+        paidDate: m.payment_state === 'paid' ? m.invoice_date : '',
+        paymentMethod: 'Odoo',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async markSupplierReceiptPaid(receipt, paymentInfo = {}) {
+    if (this.isDemo()) {
+      const item = this.demoSupplierReceipts.find((r) => String(r.id) === String(receipt.id));
+      if (item) {
+        item.paid = true;
+        item.paidDate = paymentInfo.paidDate || new Date().toISOString().slice(0, 10);
+        if (paymentInfo.paymentMethod) item.paymentMethod = paymentInfo.paymentMethod;
+        const sup = this.demoSuppliers.find((s) => String(s.code) === String(item.supplierCode));
+        if (sup) sup.balance = Math.max(0, +(Number(sup.balance || 0) - Number(item.amount || 0)).toFixed(2));
+      }
+      return item;
+    }
+    if (this.isFacturaScripts()) {
+      return this.fs.markSupplierReceiptPaid(receipt, paymentInfo);
+    }
+    return { ok: true };
   }
 }
 

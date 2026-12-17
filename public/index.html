@@ -17,18 +17,21 @@
         </div>
         <div class="meta-pill" id="top-company">EMPRESA DEMO S.L.</div>
         <div class="meta-pill subtle" id="top-fiscal">EJERCICIO 2026</div>
-        <div class="meta-pill subtle" id="top-station">MOSTRADOR 01 · DEMO</div>
+        <button type="button" class="meta-pill subtle user-pill-btn" id="top-station" title="Cambiar usuario FastERP">MOSTRADOR 01 · SIN SESIÓN</button>
       </div>
       <div class="topbar-right">
+        <button type="button" class="top-btn menu-home-btn hidden" id="btn-home-menu" title="Volver al Menú Principal (Alt+M)">
+          ☰ Menú <kbd>Alt+M</kbd>
+        </button>
         <button type="button" class="conn-badge demo" id="btn-config-odoo" title="Configurar conexión ERP (Odoo / FacturaScripts) (F12)">
           <span class="conn-dot"></span>
           <span id="conn-label">MODO DEMO</span>
           <kbd>F12</kbd>
         </button>
-        <button type="button" class="top-btn" id="btn-change-doc" title="Nuevo documento / elegir tipo (Ctrl+N)">
+        <button type="button" class="top-btn sales-only hidden" id="btn-change-doc" title="Nuevo documento / elegir tipo (Ctrl+N)">
           Documento <kbd>Ctrl+N</kbd>
         </button>
-        <button type="button" class="top-btn" id="btn-convert-doc" title="Cambiar tipo del documento abierto conservando sus líneas (Ctrl+F11)">
+        <button type="button" class="top-btn sales-only hidden" id="btn-convert-doc" title="Cambiar tipo del documento abierto conservando sus líneas (Ctrl+F11)">
           Cambiar Tipo <kbd>Ctrl+F11</kbd>
         </button>
         <button type="button" class="top-btn" id="btn-help" title="Atajos de teclado (F1)">
@@ -36,6 +39,15 @@
         </button>
       </div>
     </header>
+
+    <!-- VISTA 1: LOGIN USUARIO FASTERP -->
+    <section id="view-login" class="view-panel view-login"></section>
+
+    <!-- VISTA 2: MENÚ PRINCIPAL CON ICONOS -->
+    <section id="view-menu" class="view-panel view-menu hidden"></section>
+
+    <!-- VISTA 3: MÓDULO DE VENTAS (FASTERP COMERCIAL ACTUAL) -->
+    <div id="view-sales" class="view-panel view-sales hidden">
 
     <!-- CABECERA DEL DOCUMENTO + TOTAL GIGANTE -->
     <section class="doc-header" id="doc-header">
@@ -223,6 +235,10 @@
         <kbd>F10</kbd><span id="hk-finalize-label">Cobrar / Cerrar</span>
       </button>
     </footer>
+    </div>
+
+    <!-- VISTA 4: MÓDULOS AMPLIADOS (CLIENTES, PROVEEDORES, COMPRAS, COBROS, PAGOS) -->
+    <section id="view-module" class="view-panel view-module hidden"></section>
   </div>
 
   <!-- CONTENEDOR DE MODALES APILABLES -->

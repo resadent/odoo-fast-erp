@@ -13,6 +13,7 @@ import {
 } from './state.js';
 import { KeyboardManager } from './keyboard.js';
 import { ModalManager } from './modals.js';
+import { ModuleManager } from './modules.js';
 
 const odoo = new OdooClient();
 const keyboard = new KeyboardManager();
@@ -20,6 +21,8 @@ const modals = new ModalManager(keyboard, odoo);
 
 let doc = null;
 let parkedDocs = loadParkedDocuments();
+let currentView = 'login';
+let salesInitialized = false;
 
 // Referencias DOM
 const dom = {
@@ -1402,6 +1405,29 @@ keyboard.setGlobalHandler(async (e) => {
     modals.openHelpModal();
     return;
   }
+  if (e.key === 'F12') {
+    await configOdooFlow();
+    if (currentView === 'login') {
+      modules.renderLogin(() => {
+        updateConnectionBadge();
+        navigateTo('menu');
+      });
+    } else if (currentView === 'menu') {
+      modules.renderMenu();
+    }
+    return;
+  }
+  if (e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'm') {
+    if (odoo.activeFastErpUser && currentView !== 'login' && currentView !== 'menu') {
+      e.preventDefault();
+      await navigateTo('menu');
+      return;
+    }
+  }
+  if (currentView !== 'sales') {
+    modules.handleKeyDown(currentView, e);
+    return;
+  }
   if (e.key === 'F2') {
     const picked = await modals.openSearchDocsModal();
     await reprintPickedDocument(picked);
@@ -1519,8 +1545,111 @@ keyboard.setGlobalHandler(async (e) => {
   }
 });
 
+// GESTOR DE VISTAS Y MÓDULOS AMPLIADOS
+const viewEls = {
+  login: document.getElementById('view-login'),
+  menu: document.getElementById('view-menu'),
+  sales: document.getElementById('view-sales'),
+  module: document.getElementById('view-module'),
+};
+const btnHomeMenu = document.getElementById('btn-home-menu');
+const salesOnlyBtns = document.querySelectorAll('.sales-only');
+
+async function openSalesWithCustomer(customer) {
+  await navigateTo('sales', { skipSelector: true, customer });
+}
+
+const modules = new ModuleManager({
+  odoo,
+  modals,
+  showToast,
+  navigateTo,
+  openSalesWithCustomer,
+  openConfigFlow: configOdooFlow,
+});
+
+async function navigateTo(view, opts = {}) {
+  if (view !== 'login' && !odoo.activeFastErpUser) {
+    view = 'login';
+  }
+  currentView = view;
+
+  viewEls.login.classList.toggle('hidden', view !== 'login');
+  viewEls.menu.classList.toggle('hidden', view !== 'menu');
+  viewEls.sales.classList.toggle('hidden', view !== 'sales');
+  viewEls.module.classList.toggle(
+    'hidden',
+    !['customers', 'suppliers', 'purchases', 'collections', 'payments'].includes(view)
+  );
+
+  if (btnHomeMenu) {
+    btnHomeMenu.classList.toggle('hidden', view === 'login' || view === 'menu');
+  }
+  salesOnlyBtns.forEach((btn) => btn.classList.toggle('hidden', view !== 'sales'));
+
+  if (view === 'login') {
+    await modules.renderLogin(() => {
+      updateConnectionBadge();
+      navigateTo('menu');
+    });
+    return;
+  }
+
+  if (view === 'menu') {
+    modules.renderMenu();
+    return;
+  }
+
+  if (view === 'sales') {
+    if (!salesInitialized) {
+      await initNewDocument(DOC_TYPES[1], false);
+      salesInitialized = true;
+      if (!opts.skipSelector) {
+        const picked = await modals.openDocTypeSelector('invoice');
+        if (picked) {
+          await initNewDocument(picked, false);
+        }
+      }
+    }
+    if (opts.customer && doc) {
+      doc.customer = opts.customer;
+      if (opts.customer.pricelistId) {
+        doc.activeTariffId = opts.customer.pricelistId;
+        doc.activeTariffName = opts.customer.pricelistName || '';
+      }
+      renderAll();
+      focusCell(0, 'code');
+    } else if (doc) {
+      renderAll();
+    }
+    return;
+  }
+
+  if (view === 'customers') return modules.renderCustomers(opts);
+  if (view === 'suppliers') return modules.renderSuppliers(opts);
+  if (view === 'purchases') return modules.renderPurchases(opts);
+  if (view === 'collections') return modules.renderCollections(opts);
+  if (view === 'payments') return modules.renderPayments(opts);
+}
+
 // BOTONES SUPERIORES Y BARRA INFERIOR (para quien también quiera hacer clic)
-document.getElementById('btn-config-odoo').addEventListener('click', configOdooFlow);
+if (btnHomeMenu) {
+  btnHomeMenu.addEventListener('click', () => navigateTo('menu'));
+}
+if (dom.topStation) {
+  dom.topStation.addEventListener('click', () => navigateTo('login'));
+}
+document.getElementById('btn-config-odoo').addEventListener('click', async () => {
+  await configOdooFlow();
+  if (currentView === 'login') {
+    modules.renderLogin(() => {
+      updateConnectionBadge();
+      navigateTo('menu');
+    });
+  } else if (currentView === 'menu') {
+    modules.renderMenu();
+  }
+});
 document.getElementById('btn-change-doc').addEventListener('click', () => initNewDocument(doc.type, true));
 document.getElementById('btn-convert-doc').addEventListener('click', convertDocumentTypeFlow);
 document.getElementById('btn-help').addEventListener('click', () => modals.openHelpModal());
@@ -1584,12 +1713,8 @@ async function bootstrap() {
       updateConnectionBadge();
     } catch {}
   }
-  // Inicializamos en segundo plano con Fra. S. y mostramos el selector "Elija un documento"
-  await initNewDocument(DOC_TYPES[1], false);
-  const picked = await modals.openDocTypeSelector('invoice');
-  if (picked) {
-    await initNewDocument(picked, false);
-  }
+  // Al entrar, pedimos primero el usuario de FastERP y después mostramos el Menú Principal con iconos
+  await navigateTo('login');
 }
 
 bootstrap();
