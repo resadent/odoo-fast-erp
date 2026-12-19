@@ -1,6 +1,6 @@
 [package]
 name = "odoo-fast-erp"
-version = "0.2.0"
+version = "0.2.1"
 description = "Odoo FastERP - Interfaz de escritorio 100% teclado para Odoo 19 (sin proxy)"
 authors = ["Odoo FastERP"]
 edition = "2021"
